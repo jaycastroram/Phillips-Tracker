@@ -381,7 +381,14 @@
   align-items: center;
   justify-content: center;
   gap: 18px;
-  margin: 34px 0 6px;
+  margin: 14px 0 6px;
+}
+
+/* The pager closes the list: it sits after the last tile, not above it. */
+.bb-pager--after-list {
+  max-width: 1720px;
+  margin: 30px auto 8px;
+  padding: 0 40px;
 }
 
 .bb-page-count {
@@ -574,6 +581,15 @@
   overflow: hidden;
 }
 
+.bb-item-number {
+  margin: 0;
+  font-family: 'Poppins', 'Segoe UI', sans-serif;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--bb-muted);
+}
+
 .bb-item-desc {
   margin: 0;
   font-size: 12px;
@@ -647,7 +663,8 @@
   .bb-header-inner,
   .bb-card,
   .bb-items,
-  .bb-footer {
+  .bb-footer,
+  .bb-pager--after-list {
     padding-left: 18px;
     padding-right: 18px;
   }
