@@ -76,6 +76,11 @@ ITEM_ID_COLUMNS = ("netsuiteitemid", "netsuite item id", "itemid", "item id", "i
 # list states its own price and description, and that is what the owner wants
 # shown. Both are optional — a dataset without them leaves the catalog's own.
 ITEM_PRICE_COLUMNS = ("buyinitemprice", "buy in item price", "item price", "price")
+# The printed title, when the export names the item itself ("Phillips - Kamora
+# Bar Mat"). Older exports carried it only as the leading words of the
+# description, so an export without this column keeps the catalog's name.
+ITEM_NAME_COLUMNS = ("name", "item name", "buy in item name", "buyin item name",
+                     "product name")
 ITEM_DESCRIPTION_COLUMNS = ("buyinitemdescription", "buy in item description", "item description",
                             "description")
 ITEM_PERIOD_COLUMNS = ("period", "buy in period", "buyin period", "periodid", "period id",
@@ -346,11 +351,12 @@ def _period_keys(period_id: str,
 def period_item_details(period_id: str,
                         company_name: str = DEFAULT_COMPANY_NAME,
                         company_slug: str = DEFAULT_COMPANY_SLUG) -> dict[str, dict[str, str]]:
-    """The price and description the period itself states, by item id.
+    """The name, price and description the period itself states, by item id.
 
     A buy-in item list carries the wording the owner wants printed, which the
-    catalog's own description may not match. Only non-empty values are kept, so
-    an export without them changes nothing; the first row that states one wins.
+    catalog's own name and description may not match. Only non-empty values are
+    kept, so an export without them changes nothing; the first row that states
+    one wins.
     """
     wanted = _period_keys(period_id, company_name, company_slug)
     details: dict[str, dict[str, str]] = {}
@@ -359,12 +365,15 @@ def period_item_details(period_id: str,
             continue
         if _period_key(row.pick(ITEM_PERIOD_COLUMNS)) not in wanted:
             continue
+        name = plain_text(row.pick(ITEM_NAME_COLUMNS))
         price = row.pick(ITEM_PRICE_COLUMNS)
         description = plain_text(row.pick(ITEM_DESCRIPTION_COLUMNS))
-        if not price and not description:
+        if not name and not price and not description:
             continue
         for item_id in _row_item_ids(row):
-            entry = details.setdefault(item_id, {"price": "", "item_description": ""})
+            entry = details.setdefault(item_id, {"name": "", "price": "", "item_description": ""})
+            if name and not entry["name"]:
+                entry["name"] = name
             if price and not entry["price"]:
                 entry["price"] = price
             if description and not entry["item_description"]:
@@ -446,6 +455,10 @@ def period_item_rows(conn: Any, company_id: int, period_id: str, *,
         stated = (details.get(str(row["netsuite_item_number"] or ""))
                   or details.get(str(row["netsuite_item_id"] or ""))
                   or {})
+        # Name from the export, else the catalog's own name, else the item
+        # number: the page never has to print a titleless tile.
+        if stated.get("name"):
+            member["item_name"] = stated["name"]
         if stated.get("price"):
             member["price"] = stated["price"]
         if stated.get("item_description"):

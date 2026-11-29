@@ -89,6 +89,9 @@ export type SurveyItem = {
   item_description: string
   uom: string
   price: string
+  /** NetSuite's item number ("Item ID"), printed under the title. */
+  netsuite_item_number?: string
+  netsuite_item_id?: string
   image_url: string
   sort_order: number
   is_active: boolean

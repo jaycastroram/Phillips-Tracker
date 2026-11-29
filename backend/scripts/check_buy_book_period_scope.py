@@ -38,6 +38,7 @@ from __future__ import annotations
 import argparse
 import csv
 import io
+import re
 import os
 import shutil
 import sys
@@ -146,6 +147,11 @@ def sku_price(number: int) -> str:
     return f"{number}.99"
 
 
+def sku_name(number: int) -> str:
+    """The printed title the item list states for a SKU."""
+    return f"Phillips - Buy Item {number} Label"
+
+
 def sku_description(number: int) -> str:
     """What a NetSuite buy-in list carries: HTML, which the book must not print."""
     return f"<p>Phillips: Buy Item {number}</p><ul><li>Size: Unisex XS-4XL</li><li>UOM: 1=1</li></ul>"
@@ -159,22 +165,25 @@ def build_sku_exports(folder: Path) -> None:
         ["Internal ID", "Name", "Company", "End Date"],
         [SKU_PERIOD, INT_PERIOD, GHOST_PERIOD],
     )
-    rows: list[tuple[str, str, str, str]] = []
+    rows: list[tuple[str, str, str, str, str]] = []
     plain = [number for number in range(1, SKU_COUNT + 1) if number not in SKU_COMPOUND]
     for index in range(SKU_ROWS):
         number = 1000 + plain[index % len(plain)]
-        rows.append((f"9900_{number}", SKU_PERIOD[0], sku_price(number), sku_description(number)))
+        rows.append((f"9900_{number}", SKU_PERIOD[0], sku_name(number), sku_price(number),
+                     sku_description(number)))
     # The two compounds: one cell names its own SKU and the member's, and the
     # member's catalog row carries only the second half.
     for number in SKU_COMPOUND:
         item_number = 1000 + number
         rows.append((f"9900_{item_number} : 9900_{item_number}-ALT", SKU_PERIOD[0],
-                     sku_price(item_number), sku_description(item_number)))
-    rows.extend((ghost, GHOST_PERIOD[0], "", "") for ghost in SKU_GHOSTS)
+                     sku_name(item_number), sku_price(item_number), sku_description(item_number)))
+    rows.extend((ghost, GHOST_PERIOD[0], "", "", "") for ghost in SKU_GHOSTS)
     # The same period's other identifier: this row names an internal id, which
-    # must resolve the row just like its SKU would.
-    rows.append(("SKUINT-1001", INT_PERIOD[0], "", ""))
-    write_dataset(folder, "items", ["Item ID", "Buy-In Period", "Price", "Description"], rows)
+    # must resolve the row just like its SKU would. It states no name, so the
+    # catalog's own name has to survive.
+    rows.append(("SKUINT-1001", INT_PERIOD[0], "", "", ""))
+    write_dataset(folder, "items", ["Item ID", "Buy-In Period", "Name", "Price", "Description"],
+                  rows)
 
 
 def row_ids(payload: dict[str, Any]) -> set[int]:
@@ -528,10 +537,19 @@ def main() -> int:
         check("294 export rows stay 63 members, never 294",
               len(row_ids(sku_body)) == SKU_COUNT,
               f"{len(row_ids(sku_body))} rows")
-        check("the items are the catalog's own rows, named",
-              all(str(row.get("item_name", "")).startswith("Phillips Buy Item")
+        def number_of(item_number: str) -> int:
+            match = re.search(r"_(\d+)(?:-.*)?$", str(item_number or ""))
+            return int(match.group(1)) if match else -1
+
+        check("the item prints the name its own list states",
+              all(str(row.get("item_name", "")) == sku_name(number_of(row.get("netsuite_item_number", "")))
                   for row in sku_body.get("items", [])),
               str(item_names(sku_body)[:3]))
+        check("every member carries its item number for NetSuite matching",
+              all(str(row.get("netsuite_item_number") or "").startswith("9900_")
+                  for row in sku_body.get("items", [])),
+              [(row.get("item_name"), row.get("netsuite_item_number"))
+               for row in sku_body.get("items", []) if not row.get("netsuite_item_number")][:3])
         check("an export row that matches nothing is quietly dropped",
               len(sku_body.get("items", [])) == len(expected_sku)
               and "GONE" not in str(sku_body), str(len(sku_body.get("items", []))))
@@ -581,6 +599,11 @@ def main() -> int:
               int_book.status_code == 200
               and row_ids(int_book.json()) == {by_internal_id["SKUINT-1001"]},
               f"HTTP {int_book.status_code} {item_names(int_book.json()) if int_book.status_code == 200 else ''}")
+        check("a row with no name of its own falls back to the catalog's",
+              int_book.status_code == 200
+              and (int_book.json().get("items") or [{}])[0].get("item_name")
+              == "Phillips Buy Item 1",
+              item_names(int_book.json()) if int_book.status_code == 200 else "")
         sku_pdf = client.post(
             "/api/admin/buy-book/pdf",
             headers=headers,
@@ -593,8 +616,9 @@ def main() -> int:
             check("the PDF's page count matches its 63 items",
                   sku_pages == expected_page_count(sku_body.get("items", [])),
                   f"{sku_pages} vs {expected_page_count(sku_body.get('items', []))}")
-            check("the PDF prints a SKU-named item",
-                  "Phillips Buy Item 1" in sku_text, sku_text[:160].replace("\n", " / "))
+            check("the PDF prints the item list's own name",
+                  "Buy Item 1001" in " ".join(sku_text.split()),
+                  sku_text[:160].replace("\n", " / "))
 
         # ------------------------------------------------------------------
         print("\n8b. The shipped Phillips dataset is that period, priced and described")
@@ -610,16 +634,22 @@ def main() -> int:
               shipped[0].get("item_count") if shipped else None)
         shipped_details = period_item_details(period_name) if period_name else {}
         priced = [item_id for item_id in shipped_ids if shipped_details.get(item_id, {}).get("price")]
-        check("54 of the 63 carry the item list's price", len(priced) == 54, len(priced))
-        check("the other 9 leave price and description to the catalog",
-              len(shipped_ids) - len(priced) == 9, len(shipped_ids) - len(priced))
+        check("all 63 carry the item list's price", len(priced) == 63, len(priced))
         described = [item_id for item_id in shipped_ids
                      if shipped_details.get(item_id, {}).get("item_description")]
+        check("all 63 carry its description", len(described) == 63, len(described))
         check("their descriptions are plain text, never HTML",
               described and all("<" not in shipped_details[item_id]["item_description"]
                                 and "&amp;" not in shipped_details[item_id]["item_description"]
                                 for item_id in described),
               described[:2])
+        named = [item_id for item_id in shipped_ids if shipped_details.get(item_id, {}).get("name")]
+        check("all 63 carry the printed name", len(named) == 63, len(named))
+        check("a name reads as a product title, not the long description",
+              named and all(len(shipped_details[item_id]["name"]) <= 80
+                            and "NEXT PRICE BREAK" not in shipped_details[item_id]["name"]
+                            for item_id in named),
+              [shipped_details[item_id]["name"] for item_id in named[:2]])
     finally:
         os.environ.pop("SMARTBUY_EXPORTS_DIR", None)
         if previous_exports is not None:

@@ -36,17 +36,27 @@ ITEMS_CSV = BACKEND.parent / "data" / "exports" / "items" / "phillips-buy-in-ite
 IMAGES_DIR = BACKEND.parent / "frontend" / "public" / "demo-items"
 
 
-def read_period_descriptions() -> dict[str, str]:
-    """The period export's own description per item, the wording the book prints."""
+def read_period_columns() -> tuple[dict[str, str], dict[str, str]]:
+    """The period export's own name and description per item.
+
+    ``Name`` is the printed title ("Phillips - Kamora Bar Mat"); ``Description``
+    is the long spec text. The item list was the only place the name lived
+    before, so an export without a ``Name`` column leaves it empty and the
+    catalog's name is used instead.
+    """
+    names: dict[str, str] = {}
     descriptions: dict[str, str] = {}
     with ITEMS_CSV.open(newline="", encoding="utf-8-sig") as handle:
         for row in csv.DictReader(handle):
             if row.get("Buy-In Period") != PERIOD:
                 continue
+            name = " ".join(str(row.get("Name") or "").split())
+            if name:
+                names.setdefault(row["Item ID"], name)
             text = " ".join(str(row.get("Description") or "").split())
             if text:
                 descriptions.setdefault(row["Item ID"], text)
-    return descriptions
+    return names, descriptions
 
 
 def main() -> int:
@@ -64,7 +74,7 @@ def main() -> int:
     unique: dict[str, dict[str, str]] = {}
     for row in rows:
         unique.setdefault(row["Item ID"], row)
-    descriptions = read_period_descriptions()
+    names, descriptions = read_period_columns()
 
     if DB_PATH.exists():
         DB_PATH.unlink()
@@ -89,7 +99,8 @@ def main() -> int:
             image_file = IMAGES_DIR / f"{sku}.jpg"
             image_url = f"/demo-items/{sku}.jpg" if image_file.exists() else ""
             with_images += 1 if image_url else 0
-            name = " ".join((row.get("Buy In Item Description") or "").split()) or f"Item {sku}"
+            catalog_name = " ".join((row.get("Buy In Item Description") or "").split())
+            name = names.get(sku) or catalog_name or sku
             description = descriptions.get(sku, "")
             fields = (
                 name,

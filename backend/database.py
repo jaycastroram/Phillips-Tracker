@@ -269,6 +269,12 @@ def survey_item_to_public(row: sqlite3.Row, *, surface: str | None = None) -> di
         "item_description": row["item_description"],
         "uom": row["uom"],
         "price": row["price"],
+        # NetSuite's own identifiers (its "Item ID" and "Internal ID"): what a
+        # person matches a printed tile against in NetSuite, so the page keeps
+        # them even when the export supplies the title. They are deliberately
+        # not ``item_number`` — that column belongs to survey-owned items.
+        "netsuite_item_number": str(_row_get(row, "netsuite_item_number", "") or ""),
+        "netsuite_item_id": str(_row_get(row, "netsuite_item_id", "") or ""),
         "image_url": row["image_url"],
         "image_display_size": row["image_display_size"] if "image_display_size" in row.keys() else "medium",
         "image_fit": row["image_fit"] if "image_fit" in row.keys() else "contain",
@@ -1138,6 +1144,10 @@ def period_item_to_public(row: Any, *, questions: list[dict[str, Any]] | None = 
         "item_description": row["item_description"],
         "uom": row["uom"],
         "price": row["price"],
+        # NetSuite's own identifiers, kept separate from the survey item's
+        # ``item_number`` column above.
+        "netsuite_item_number": str(_row_get(row, "netsuite_item_number", "") or ""),
+        "netsuite_item_id": str(_row_get(row, "netsuite_item_id", "") or ""),
         "image_url": row["image_url"],
         "image_display_size": row["image_display_size"] if "image_display_size" in row.keys() else "medium",
         "image_fit": row["image_fit"] if "image_fit" in row.keys() else "contain",

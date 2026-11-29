@@ -42,11 +42,44 @@ function periodOptionLabel(period: BuyBookPeriod) {
   return `${period.name} (${count})`
 }
 
-function displayDescription(text: string) {
-  return String(text || '')
+/** The export's description opens with the item's own name ("Phillips - Kamora
+ * Bar Mat NEXT PRICE BREAK: ..."): the title above already says it, so the
+ * printed copy starts at the specs. Punctuation differences ("Button Up - S"
+ * vs "Button Up S") are folded away, and a name that is only the start of a
+ * longer word ("Bar Mat" in "Bar Mats") is left alone. */
+function stripLeadingName(body: string, title: string): string {
+  const fold = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, '')
+  const target = fold(title)
+  if (!target) return body
+  let seen = ''
+  for (let index = 0; index < body.length; index += 1) {
+    const char = body[index].toLowerCase()
+    if (/[a-z0-9]/.test(char)) seen += char
+    if (seen === target) {
+      if (/[a-z0-9]/i.test(body[index + 1] ?? '')) return body
+      return body.slice(index + 1).replace(/^[\s:,\u2013\u2014-]+/, '').trim()
+    }
+    if (!target.startsWith(seen)) return body
+  }
+  return body
+}
+
+function displayDescription(text: string, title: string) {
+  const body = String(text || '')
     .replace(/NEXT PRICE BREAK:\s*[\d,]+\s*=\s*\$[\d.]+/gi, '')
     .replace(/\s{2,}/g, ' ')
     .trim()
+  return stripLeadingName(body, title)
+}
+
+/** A tile's title: the export's Name (already resolved into item_name), the
+ * catalog's name, then the item number — so a tile is never titleless. */
+function itemTitle(item: SurveyItem) {
+  return (
+    String(item.item_name || '').trim() ||
+    String(item.netsuite_item_number || '').trim() ||
+    `Item #${item.id}`
+  )
 }
 
 function priceLabel(price: string) {
@@ -246,7 +279,8 @@ export function BuyBookReviewPage({
       return `
         <article class="card">
           <div class="pic">${picture ? `<img src="${escapePrintValue(picture)}" alt="">` : '<span class="mono">No image</span>'}</div>
-          <h4>${escapePrintValue(item.item_name)}</h4>
+          <h4>${escapePrintValue(itemTitle(item))}</h4>
+          ${item.netsuite_item_number ? `<p class="num">${escapePrintValue(item.netsuite_item_number)}</p>` : ''}
           ${price ? `<p class="price">${escapePrintValue(price)}</p>` : ''}
           ${item.item_description ? `<p class="desc">${escapePrintValue(item.item_description)}</p>` : ''}
         </article>`
@@ -298,6 +332,7 @@ export function BuyBookReviewPage({
       .pic img { max-width: 100%; max-height: 100%; object-fit: contain; }
       .mono { color: #9a9aa2; font-size: 11px; }
       h4 { font-size: 13px; margin: 8px 0 2px; }
+      .num { font-size: 9px; letter-spacing: .04em; color: #888; margin: 0 0 3px; }
       .price { font-size: 12px; font-weight: 700; margin: 0 0 2px; }
       .desc { font-size: 10px; line-height: 1.35; color: #666; margin: 0; }
     </style></head><body>
@@ -568,28 +603,6 @@ export function BuyBookReviewPage({
         </div>
       </section>
 
-      <div className="bb-pager">
-        <button
-          className="bb-pill"
-          type="button"
-          disabled={safePage <= 0}
-          onClick={() => setPageIndex(Math.max(safePage - 1, 0))}
-        >
-          Back
-        </button>
-        <span className="bb-page-count">
-          Page {pages.length === 0 ? 0 : safePage + 1} of {pages.length}
-        </span>
-        <button
-          className="bb-pill"
-          type="button"
-          disabled={pages.length === 0 || safePage >= pages.length - 1}
-          onClick={() => setPageIndex(Math.min(safePage + 1, pages.length - 1))}
-        >
-          Next
-        </button>
-      </div>
-
       {surveyError && <div className="bb-error">{surveyError}</div>}
 
       <section className="bb-items" aria-label="Buy book items">
@@ -608,9 +621,16 @@ export function BuyBookReviewPage({
               </label>
               <BookItemImage item={item} />
               <div className="bb-item-copy">
-                <h4 title={item.item_name}>{item.item_name}</h4>
+                <h4 title={itemTitle(item)}>{itemTitle(item)}</h4>
+                {item.netsuite_item_number && (
+                  <p className="bb-item-number" title="NetSuite item number">
+                    {item.netsuite_item_number}
+                  </p>
+                )}
                 {item.item_description && (
-                  <p className="bb-item-desc">{displayDescription(item.item_description)}</p>
+                  <p className="bb-item-desc">
+                    {displayDescription(item.item_description, itemTitle(item))}
+                  </p>
                 )}
                 <div className="bb-item-foot">
                   {priceLabel(item.price) && <span className="bb-item-price">{priceLabel(item.price)}</span>}
@@ -631,6 +651,28 @@ export function BuyBookReviewPage({
           </div>
         )}
       </section>
+
+      <div className="bb-pager bb-pager--after-list">
+        <button
+          className="bb-pill"
+          type="button"
+          disabled={safePage <= 0}
+          onClick={() => setPageIndex(Math.max(safePage - 1, 0))}
+        >
+          Back
+        </button>
+        <span className="bb-page-count">
+          Page {pages.length === 0 ? 0 : safePage + 1} of {pages.length}
+        </span>
+        <button
+          className="bb-pill"
+          type="button"
+          disabled={pages.length === 0 || safePage >= pages.length - 1}
+          onClick={() => setPageIndex(Math.min(safePage + 1, pages.length - 1))}
+        >
+          Next
+        </button>
+      </div>
 
       <footer className="bb-footer">
         <p>
