@@ -51,7 +51,11 @@ def read_period_descriptions() -> dict[str, str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--catalog", required=True, help="Full buy-in export with facets")
+    parser.add_argument(
+        "--catalog",
+        default=str(Path(__file__).resolve().parents[1] / "data" / "phillips-buy-in-export.csv"),
+        help="Full buy-in export with facets (defaults to the copy shipped in backend/data)",
+    )
     args = parser.parse_args()
 
     catalog_path = Path(args.catalog)
