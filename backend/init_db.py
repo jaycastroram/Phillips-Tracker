@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+import csv
 import json
+from pathlib import Path
 
 from config import ADMIN_EMAIL, ADMIN_NAME, ADMIN_PASSWORD, COMPANY_SCOPED_TABLES, IS_POSTGRES
+
+DATA_DIR = Path(__file__).resolve().parent / "data"
+ITEM_NUMBER_MAP = DATA_DIR / "netsuite_item_numbers.csv"
 from database import (
     connect,
     ensure_buy_book_layout,
@@ -972,7 +977,29 @@ def _migrate_survey_owned_items(conn) -> None:
                 )
 
 
-def _backfill_netsuite_item_numbers(conn) -> None:
+def _item_number_map() -> dict[str, str]:
+    """NetSuite internal id -> item number, from the map that ships with the app.
+
+    A deployment whose catalog was seeded rather than synced carries no
+    ``netsuite_synced_json`` snapshot, so the snapshot pass below cannot fill
+    its numbers and every buy-in period joins to nothing. This file is the same
+    pairing read from NetSuite (internal id, item number), so the join works on
+    such a database without a re-sync. Missing file, or a row missing either
+    side, simply yields no mapping for that item.
+    """
+    if not ITEM_NUMBER_MAP.is_file():
+        return {}
+    mapping: dict[str, str] = {}
+    with ITEM_NUMBER_MAP.open(newline="", encoding="utf-8-sig") as handle:
+        for row in csv.DictReader(handle):
+            item_id = str(row.get("netsuite_item_id") or "").strip()
+            number = str(row.get("netsuite_item_number") or "").strip()
+            if item_id and number:
+                mapping[item_id] = number
+    return mapping
+
+
+def _backfill_netsuite_item_numbers(conn, company_id: int) -> None:
     """Give existing rows their item number from the last-sync snapshot.
 
     The number lives in the snapshot the sync already wrote (``itemid``), so a
@@ -995,6 +1022,27 @@ def _backfill_netsuite_item_numbers(conn) -> None:
         if not isinstance(snapshot, dict):
             continue
         number = str(snapshot.get("netsuite_item_number") or snapshot.get("itemid") or "").strip()
+        if not number:
+            continue
+        execute(
+            conn,
+            "UPDATE survey_items SET netsuite_item_number = ?"
+            " WHERE id = ? AND netsuite_item_number = ''",
+            (number, row["id"]),
+        )
+
+    # Seeded rows have no snapshot, so the shipped map is their only source.
+    mapping = _item_number_map()
+    if not mapping:
+        return
+    blank = execute(
+        conn,
+        "SELECT id, netsuite_item_id FROM survey_items"
+        " WHERE company_id = ? AND netsuite_item_number = ''",
+        (company_id,),
+    ).fetchall()
+    for row in blank:
+        number = mapping.get(str(row["netsuite_item_id"] or "").strip())
         if not number:
             continue
         execute(
@@ -1063,7 +1111,7 @@ def init_db() -> None:
         _migrate_survey_owned_items(conn)
         _migrate_survey_access(conn)
         _normalize_survey_period_times(conn)
-        _backfill_netsuite_item_numbers(conn)
+        _backfill_netsuite_item_numbers(conn, company["id"])
         ensure_survey_layout(conn, company["id"])
         ensure_buy_book_layout(conn, company["id"])
         _scope_sheet_status_uniqueness(conn)
