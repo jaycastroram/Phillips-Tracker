@@ -319,9 +319,10 @@ export function BuyBookReviewPage({
     doc.write(`<!doctype html><html><head><title>Buy Book</title><style>
       * { box-sizing: border-box; }
       body { font-family: 'Work Sans', 'Segoe UI', sans-serif; color: #111; margin: 0; padding: 28px; }
-      .page { page-break-after: always; }
-      .page:last-child { page-break-after: auto; }
-      .page.break { page-break-before: always; }
+      .page { break-after: page; page-break-after: always; }
+      .page:last-child { break-after: auto; page-break-after: auto; }
+      .page.break { break-before: page; page-break-before: always; }
+      .cover { break-after: page; page-break-after: always; }
       .head { margin: 0 0 4px; font-weight: 700; }
       .head--0 { font-size: 24px; margin-top: 18px; text-transform: none; }
       .head--1 { font-size: 16px; margin-top: 14px; }
@@ -336,8 +337,10 @@ export function BuyBookReviewPage({
       .price { font-size: 12px; font-weight: 700; margin: 0 0 2px; }
       .desc { font-size: 10px; line-height: 1.35; color: #666; margin: 0; }
     </style></head><body>
-      <h1 style="font-size:26px;margin:0 0 2px;">Buy Book</h1>
-      <p style="margin:0 0 10px;font-size:12px;color:#666;">${escapePrintValue(period?.name ?? '')} · ${selected.length} item${selected.length === 1 ? '' : 's'} selected</p>
+      <div class="cover">
+        <h1 style="font-size:26px;margin:0 0 2px;">Buy Book</h1>
+        <p style="margin:0 0 10px;font-size:12px;color:#666;">${escapePrintValue(period?.name ?? '')} · ${selected.length} item${selected.length === 1 ? '' : 's'} selected</p>
+      </div>
       ${pagesMarkup}
     </body></html>`)
     doc.close()
@@ -651,6 +654,38 @@ export function BuyBookReviewPage({
           </div>
         )}
       </section>
+
+      {/* Print only: the whole book, one section per screen page, so a browser
+          print (and the Print button's own document) break in the same places. */}
+      <div className="bb-print-book" aria-hidden="true">
+        <section className="bb-print-cover">
+          <h1>Buy Book</h1>
+          <p>
+            {surveyPeriods.find((entry) => entry.id === surveyPeriodId)?.name ?? ''} · {surveyItems.length}{' '}
+            item{surveyItems.length === 1 ? '' : 's'}
+          </p>
+        </section>
+        {pages.map((pageRows, pageIndex) => (
+          <section className="bb-print-page" key={`print-${pageIndex}`}>
+            {pageRows.map((row) => (
+              <div className="bb-print-row" key={`print-${row.item.id}`}>
+                {row.headers.length > 0 ? <GroupHeadings headers={row.headers} /> : null}
+                <BookItemImage item={row.item} />
+                <div className="bb-item-copy">
+                  <h4>{itemTitle(row.item)}</h4>
+                  {row.item.netsuite_item_number && (
+                    <p className="bb-print-num">{row.item.netsuite_item_number}</p>
+                  )}
+                  {priceLabel(row.item.price) && <p className="bb-print-price">{priceLabel(row.item.price)}</p>}
+                  {row.item.item_description && (
+                    <p className="bb-print-desc">{row.item.item_description}</p>
+                  )}
+                </div>
+              </div>
+            ))}
+          </section>
+        ))}
+      </div>
 
       <div className="bb-pager bb-pager--after-list">
         <button

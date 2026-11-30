@@ -5121,3 +5121,85 @@ img.survey-question-image {
   display: grid;
   gap: 10px;
 }
+
+/* ---------------------------------------------------------------------------
+   The review Buy Book's print sheet.
+
+   The screen shows one page at a time and carries its own controls, so a plain
+   browser print used to produce a single sheet of controls and the current
+   page. `.bb-print-book` holds every page, laid out as the generated document
+   lays it out, and only print shows it - so Ctrl+P and the Print button break
+   in exactly the same places.
+   --------------------------------------------------------------------------- */
+.bb-print-book {
+  display: none;
+}
+
+@media print {
+  .bb-header,
+  .bb-card,
+  .bb-pager,
+  .bb-footer,
+  .bb-items,
+  .bb-empty {
+    display: none !important;
+  }
+
+  .bb-page {
+    margin: 0;
+    padding: 0;
+    background: #fff;
+  }
+
+  .bb-print-book {
+    display: block;
+  }
+
+  .bb-print-page {
+    break-before: page;
+    page-break-before: always;
+  }
+
+  .bb-print-page:first-child {
+    break-before: auto;
+    page-break-before: auto;
+  }
+
+  .bb-print-row {
+    display: inline-block;
+    vertical-align: top;
+    width: 31%;
+    margin: 0 1% 12px;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .bb-print-row img {
+    max-width: 100%;
+    max-height: 110px;
+    object-fit: contain;
+  }
+
+  .bb-print-cover {
+    break-after: page;
+    page-break-after: always;
+  }
+
+  .bb-print-num {
+    font-size: 9px;
+    color: #888;
+    margin: 0 0 2px;
+  }
+
+  .bb-print-price {
+    font-size: 12px;
+    font-weight: 700;
+    margin: 0 0 2px;
+  }
+
+  .bb-print-desc {
+    font-size: 10px;
+    color: #555;
+    margin: 0;
+  }
+}
