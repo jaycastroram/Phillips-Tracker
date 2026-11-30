@@ -5127,15 +5127,26 @@ img.survey-question-image {
 
    The screen shows one page at a time and carries its own controls, so a plain
    browser print used to produce a single sheet of controls and the current
-   page. `.bb-print-book` holds every page, laid out as the generated document
-   lays it out, and only print shows it - so Ctrl+P and the Print button break
-   in exactly the same places.
+   page. `.bb-print-book` holds every page the reader is printing - the ticked
+   items from the Print button, everything the filters show on Ctrl+P - and
+   only print shows it.
+
+   One layout serves every page. The page is the grid, the group headings span
+   it, and a tile is a fixed-size cell, so page 1 and page 7 are measured the
+   same way and a tile is never taller than the space it was given. A page
+   starts on a fresh sheet (`.bb-print-page + .bb-print-page`) and the sheet is
+   sized to hold the densest brand in the book, which is what keeps a brand from
+   being split across two sheets.
    --------------------------------------------------------------------------- */
 .bb-print-book {
   display: none;
 }
 
 @media print {
+  @page {
+    margin: 10mm;
+  }
+
   .bb-header,
   .bb-card,
   .bb-pager,
@@ -5153,31 +5164,8 @@ img.survey-question-image {
 
   .bb-print-book {
     display: block;
-  }
-
-  .bb-print-page {
-    break-before: page;
-    page-break-before: always;
-  }
-
-  .bb-print-page:first-child {
-    break-before: auto;
-    page-break-before: auto;
-  }
-
-  .bb-print-row {
-    display: inline-block;
-    vertical-align: top;
-    width: 31%;
-    margin: 0 1% 12px;
-    break-inside: avoid;
-    page-break-inside: avoid;
-  }
-
-  .bb-print-row img {
-    max-width: 100%;
-    max-height: 110px;
-    object-fit: contain;
+    color: #111;
+    font-family: 'Work Sans', 'Segoe UI', sans-serif;
   }
 
   .bb-print-cover {
@@ -5185,21 +5173,122 @@ img.survey-question-image {
     page-break-after: always;
   }
 
-  .bb-print-num {
-    font-size: 9px;
-    color: #888;
+  .bb-print-cover h1 {
     margin: 0 0 2px;
+    font-size: 26px;
+  }
+
+  .bb-print-cover p {
+    margin: 0 0 10px;
+    font-size: 12px;
+    color: #666;
+  }
+
+  /* The page is the grid: five equal columns, so a full brand page fits one
+     sheet whatever the brand's item count. */
+  .bb-print-page {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 5px 8px;
+    align-content: start;
+  }
+
+  .bb-print-page + .bb-print-page {
+    break-before: page;
+    page-break-before: always;
+  }
+
+  .bb-print-head {
+    grid-column: 1 / -1;
+    break-after: avoid;
+    page-break-after: avoid;
+    margin: 1px 0 0;
+    font-weight: 700;
+  }
+
+  .bb-print-head--0 {
+    margin-top: 2px;
+    font-size: 17px;
+  }
+
+  .bb-print-head--1 {
+    font-size: 12px;
+  }
+
+  .bb-print-head--2 {
+    font-size: 10.5px;
+    color: #444;
+  }
+
+  .bb-print-head span {
+    margin-right: 6px;
+    font-size: 8px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: #888;
+  }
+
+  .bb-print-row {
+    display: grid;
+    grid-template-rows: 54px auto;
+    height: 126px;
+    padding: 4px;
+    border: 1px solid #e5e5ea;
+    border-radius: 6px;
+    overflow: hidden;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .bb-print-row .bb-item-image {
+    width: 100%;
+    height: 54px;
+    min-height: 0;
+    border-radius: 4px;
+    background: #f6f6f8;
+  }
+
+  .bb-print-row .bb-item-image img {
+    max-width: 100%;
+    max-height: 54px;
+    object-fit: contain;
+  }
+
+  .bb-print-row .bb-item-initials {
+    font-size: 13px;
+  }
+
+  .bb-print-copy h4 {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    margin: 3px 0 1px;
+    font-size: 9.5px;
+    line-height: 1.15;
+  }
+
+  .bb-print-num {
+    margin: 0;
+    font-size: 7.5px;
+    letter-spacing: 0.04em;
+    color: #888;
   }
 
   .bb-print-price {
-    font-size: 12px;
+    margin: 0;
+    font-size: 9px;
     font-weight: 700;
-    margin: 0 0 2px;
   }
 
   .bb-print-desc {
-    font-size: 10px;
-    color: #555;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
     margin: 0;
+    font-size: 7.5px;
+    line-height: 1.2;
+    color: #666;
   }
 }

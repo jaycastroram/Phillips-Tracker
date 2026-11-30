@@ -128,6 +128,42 @@ function rankValues(periodItems: SurveyItem[], field: BookFacetField) {
 }
 
 /**
+ * The item's own place in the catalog: the Buy In's Multi-Order Sort, which
+ * the item table keeps in ``sort_order``. 0 means the item has none.
+ */
+function multiOrderSort(item: SurveyItem) {
+  const value = Number(item.sort_order)
+  return Number.isFinite(value) && value > 0 ? value : 0
+}
+
+/** The name the book prints, folded for comparison so case never reorders it. */
+function sortName(item: SurveyItem) {
+  return (String(item.item_name || '').trim() || String(item.netsuite_item_number || '').trim() || `#${item.id}`)
+    .toLowerCase()
+}
+
+/**
+ * The order inside the innermost group. Items with a Multi-Order Sort come
+ * first, in that order; the rest follow by name. The catalog's own sequence is
+ * never the last word - it shifts with any change to the period, so two items
+ * with the same facets and the same (or no) sort would swap places.
+ */
+function compareItems(first: SurveyItem, second: SurveyItem) {
+  const firstSort = multiOrderSort(first)
+  const secondSort = multiOrderSort(second)
+  if (firstSort !== secondSort) {
+    if (firstSort === 0) return 1
+    if (secondSort === 0) return -1
+    return firstSort - secondSort
+  }
+  const byName = sortName(first).localeCompare(sortName(second), undefined, { numeric: true })
+  if (byName !== 0) return byName
+  // Same facets, same sort, same name: only then may the row's own id decide,
+  // which is stable and says nothing about catalog order.
+  return first.id - second.id
+}
+
+/**
  * Order the period's items by the stack, and derive the headings and page
  * breaks the book draws.
  *
@@ -152,7 +188,7 @@ export function buildBook(
   }
 
   const ordered = filteredItems
-    .map((item, index) => ({ item, index }))
+    .map((item) => ({ item }))
     .sort((first, second) => {
       for (const field of stack) {
         const table = ranks.get(field)!
@@ -163,7 +199,7 @@ export function buildBook(
         const secondRank = secondKey ? (table.ranks.get(secondKey) ?? table.ranks.size) : Number.MAX_SAFE_INTEGER
         if (firstRank !== secondRank) return firstRank - secondRank
       }
-      return first.index - second.index
+      return compareItems(first.item, second.item)
     })
 
   const rows: BookRow[] = []
