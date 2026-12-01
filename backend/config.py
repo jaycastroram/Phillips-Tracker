@@ -9,6 +9,11 @@ ASSETS_DIR = BASE_DIR / "assets"
 # so a check can run against a throwaway database without touching the real one.
 DB_PATH = Path(os.environ.get("SMARTBUY_DB_PATH", "") or (BASE_DIR / "data" / "tracker.db"))
 SEED_ITEMS_PATH = BASE_DIR / "data" / "seed_items.json"
+# The demo-only Tito's & LALO book (77 preloaded items) is one shipped CSV and
+# nothing else: it is rendered at /demo/tito-lalo/buybook, outside the company
+# lookup, the catalog and the period tables. DEMO_BUYBOOK_CSV overrides it so a
+# check can render another file, or prove that a missing one 404s.
+DEMO_BUYBOOK_CSV = BASE_DIR / "data" / "demo" / "tito_and_lalo_buybook.csv"
 FRONTEND_DIST = BASE_DIR.parent / "frontend" / "dist"
 
 

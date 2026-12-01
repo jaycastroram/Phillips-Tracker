@@ -11,7 +11,7 @@ from config import CORS_ORIGINS, FRONTEND_DIST
 from database import company_by_public_book_token, connect, get_sheet_config, resolve_optional_company_scope
 from init_db import init_db
 from routes.auth import get_current_user
-from routes import auth, items, admin, buy_book_pdf, public, uploads, zoho_analytics
+from routes import auth, demo_buybook, items, admin, buy_book_pdf, public, uploads, zoho_analytics
 
 # ---------------------------------------------------------------------------
 # Bootstrap
@@ -44,6 +44,9 @@ app.include_router(buy_book_pdf.router)
 app.include_router(public.router)
 app.include_router(uploads.router)
 app.include_router(zoho_analytics.router)
+# The demo book sits outside the company lookup on purpose, and it is included
+# before the frontend catch-all so its path is never answered by the SPA.
+app.include_router(demo_buybook.router)
 
 
 # ---------------------------------------------------------------------------
