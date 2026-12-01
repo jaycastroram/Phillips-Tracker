@@ -7,14 +7,19 @@ deletes nothing: the page it checks reads one shipped file.
     python backend/scripts/check_demo_buybook.py
     SMARTBUY_DB_PATH=/tmp/scratch.db python backend/scripts/check_demo_buybook.py
 
+The controls themselves are proved in a browser (Playwright drives the page:
+filtering, ticking, the count, the pager and the printed document); this script
+proves what the server sends.
+
 What it proves:
 
-1.  the route answers 200 for an anonymous request, as one self-contained page
-2.  it renders every row of the shipped CSV exactly once - 77 items, 33
-    Tito's and 44 LALO - in the file's own order inside each brand
-3.  the brands are grouped Tito's first, then LALO, and nothing crosses over
-4.  every card carries the image, the channel and the product type, and the
-    page carries no price, period, filter, tick box or form
+1.  the route answers 200 for an anonymous request, as one self-contained
+    document with no external script, stylesheet or font
+2.  the payload holds every row of the shipped CSV - 77 items, 33 Tito's and
+    44 LALO - in reading order, each with brand, name, image, channel and type
+3.  the toolbar the book always had is there: search, brand, channel and
+    product type, Reset Search, Select All, Print Buy Book (n)
+4.  there is no price, no period control, no server call and no form POST
 5.  it is set to noindex in both the headers and the document, and the route is
     absent from the OpenAPI schema, so nothing links to or crawls it
 6.  the page is rendered without opening the database at all
@@ -26,8 +31,9 @@ What it proves:
 from __future__ import annotations
 
 import csv
-import html
+import json
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -70,19 +76,21 @@ def read_csv() -> list[dict[str, str]]:
         ]
 
 
-def card_names(body: str) -> list[str]:
-    """The item names in rendered order, read back out of the page."""
-    names: list[str] = []
-    marker = '<h3 class="name">'
-    for chunk in body.split(marker)[1:]:
-        names.append(html.unescape(chunk.split("</h3>", 1)[0]))
-    return names
+def payload_of(body: str) -> list[dict[str, str]]:
+    match = re.search(
+        r'<script id="demo-items" type="application/json">(.*?)</script>', body, re.S
+    )
+    if match is None:
+        return []
+    return json.loads(match.group(1))
 
 
 def main() -> None:
     rows = read_csv()
-    csv_names = [(row["Brand"].strip(), row["Name"].strip()) for row in rows]
-    expected_order = [name for brand in BRAND_ORDER for b, name in csv_names if b == brand]
+    csv_items = [
+        (row["Brand"].strip(), row["Name"].strip()) for row in rows
+    ]
+    expected_order = [name for brand in BRAND_ORDER for b, name in csv_items if b == brand]
 
     client = TestClient(app)
 
@@ -92,48 +100,63 @@ def main() -> None:
     check("anonymous GET is 200", response.status_code == 200, response.status_code)
     check("served as HTML", response.headers.get("content-type", "").startswith("text/html"),
           response.headers.get("content-type"))
-    check("no sign-in is involved", "login" not in response.headers.get("content-type", ""))
+    check("nothing is loaded from elsewhere", "<script src" not in body and "<link " not in body)
+    check("the only external references are images",
+          set(re.findall(r'src="([^"]+)"', body)) <= {url for url in
+          [(row.get("Image URL") or "").strip() for row in rows]})
 
-    # -- 2. every shipped row, once ----------------------------------------
-    names = card_names(body)
-    check(f"the page renders all {EXPECTED_TOTAL} items", len(names) == EXPECTED_TOTAL, len(names))
+    # -- 2. every shipped row, in reading order ----------------------------
+    items = payload_of(body)
+    names = [item["name"] for item in items]
+    check(f"the payload holds all {EXPECTED_TOTAL} items", len(items) == EXPECTED_TOTAL, len(items))
     check("the CSV itself holds 77 items", len(rows) == EXPECTED_TOTAL, len(rows))
-    per_brand = {brand: sum(1 for b, _ in csv_names if b == brand) for brand in EXPECTED_BRANDS}
+    per_brand = {brand: sum(1 for b, _ in csv_items if b == brand) for brand in EXPECTED_BRANDS}
     check("33 Tito's and 44 LALO in the CSV", per_brand == EXPECTED_BRANDS, per_brand)
-    check("every CSV item appears once", sorted(names) == sorted(name for _, name in csv_names),
-          sorted(set(names) ^ {name for _, name in csv_names})[:5])
+    check("every CSV item appears once", sorted(names) == sorted(name for _, name in csv_items),
+          sorted(set(names) ^ {name for _, name in csv_items})[:5])
     check("items keep the file's order inside each brand", names == expected_order,
           [(a, b) for a, b in zip(names, expected_order) if a != b][:3])
+    check("every item carries its five fields", all(
+        item.get("brand") and item.get("name") and item.get("image")
+        and item.get("channel") and item.get("productType") and item.get("id")
+        for item in items
+    ), [item for item in items if not item.get("image")][:2])
+    check("brands are grouped Tito's then LALO", [item["brand"] for item in items] ==
+          [brand for brand in BRAND_ORDER for _ in range(EXPECTED_BRANDS[brand])],
+          [(index, item["brand"]) for index, item in enumerate(items) if
+           item["brand"] != [b for b in BRAND_ORDER for _ in range(EXPECTED_BRANDS[b])][index]][:3])
+    check("ids are unique", len({item["id"] for item in items}) == len(items))
 
-    # -- 3. grouped by brand ------------------------------------------------
-    tito_heading = body.find("<h2>Tito")
-    lalo_heading = body.find("<h2>LALO</h2>")
-    check("both brand headings are present", tito_heading >= 0 and lalo_heading >= 0,
-          (tito_heading, lalo_heading))
-    check("Tito's is grouped before LALO", 0 <= tito_heading < lalo_heading, (tito_heading, lalo_heading))
-    after_lalo = body[lalo_heading:] if lalo_heading >= 0 else ""
-    check("no Tito's item appears under LALO", "Tito" not in after_lalo)
+    # -- 3. the controls the book always had -------------------------------
+    check("a search box", 'id="q" type="search"' in body)
+    for control in ("brand", "channel", "product-type"):
+        check(f"a {control} filter with its options",
+              f'<select id="{control}">' in body, control)
+    check("every brand is a filter option", all(
+        f'<option value="{brand.replace("'", "&#x27;")}">' in body for brand in EXPECTED_BRANDS
+    ))
+    check("every channel is a filter option", all(
+        f'>{value}</option>' in body for value in {(row.get("Channel") or "").strip() for row in rows}
+    ))
+    check("every product type is a filter option", all(
+        f'>{value}</option>' in body for value in {(row.get("Product Type") or "").strip() for row in rows}
+    ))
+    check("Reset Search", 'id="reset"' in body and "Reset Search" in body)
+    check("Select All", 'id="select-all"' in body and "Select All" in body)
+    check("Print Buy Book with the count", f'Print Buy Book ({EXPECTED_TOTAL})' in body)
+    check("the item count", f'>{EXPECTED_TOTAL} items<' in body)
+    check("the pager", 'id="pager"' in body and "Page 1 of 1" in body)
+    check("an Include tick on every card is built by the page",
+          'box.type = "checkbox"' in body and '"Include"' in body)
+    check("the print document is built from the ticked items",
+          'id="print-book"' in body and "beforeprint" in body)
 
-    # -- 4. the four fields, and nothing else ------------------------------
-    check("every card has an image", body.count('<img src="https://') == EXPECTED_TOTAL,
-          body.count('<img src="https://'))
-    image_urls = [(row.get("Image URL") or "").strip() for row in rows]
-    missing_image = [url for url in image_urls if url and url not in body]
-    check("every CSV image URL is on the page", missing_image == [], missing_image[:3])
-    expected_channel = {(row.get("Channel") or "").strip() for row in rows} - {""}
-    expected_type = {(row.get("Product Type") or "").strip() for row in rows} - {""}
-    check("every channel is rendered", all(
-        f'<span class="channel">{value}</span>' in body for value in expected_channel
-    ), sorted(expected_channel))
-    check("every product type is rendered", all(
-        f'<span class="product-type">{value}</span>' in body for value in expected_type
-    ), sorted(expected_type))
+    # -- 4. and nothing else ----------------------------------------------
     lowered = body.lower()
     check("no price anywhere", "$" not in body and "price" not in lowered)
-    check("no period dropdown", "<select" not in lowered and "period" not in lowered)
-    check("no filter or tick box", "<input" not in lowered and "checkbox" not in lowered)
-    check("no form or button", "<form" not in lowered and "<button" not in lowered)
-    check("no script", "<script" not in lowered)
+    check("no buy-in period control", "period" not in lowered)
+    check("no form that posts anywhere", "<form" not in lowered)
+    check("no server call from the page", "fetch(" not in body and "xmlhttprequest" not in lowered)
 
     # -- 5. unreachable, uncrawled -----------------------------------------
     check("X-Robots-Tag says noindex",
@@ -166,7 +189,7 @@ def main() -> None:
     finally:
         os.environ.pop("DEMO_BUYBOOK_CSV", None)
     check("a missing CSV is a 404", absent.status_code == 404, absent.status_code)
-    check("the 404 renders no item", "class=\"card\"" not in absent.text and "Tito" not in absent.text)
+    check("the 404 renders no item", "demo-items" not in absent.text and "Tito" not in absent.text)
     check("the route recovers when the file is back", client.get(ROUTE).status_code == 200)
 
     # -- 8. the rest of the app is untouched -------------------------------
@@ -179,7 +202,7 @@ def main() -> None:
           config_response.text[:120])
     company_book = client.get("/phillips/buybook")
     check("a company's buy book is not this page",
-          "Demo buy book" not in company_book.text and "data-brand" not in company_book.text,
+          "Demo buy book" not in company_book.text and "demo-items" not in company_book.text,
           (company_book.status_code, company_book.text[:80]))
     check("the demo path is not a company slug", client.get("/api/public/demo/config").status_code == 404)
 
