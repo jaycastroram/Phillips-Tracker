@@ -101,10 +101,9 @@ Before deploying publicly, set `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_NAME`, an
 
 ### NetSuite catalog sync
 
-The catalog reconciles against the NetSuite item master once a night (`render.yaml`
-cron `smartbuy-catalog-sync`, 07:00 UTC) and on demand from **Survey / Buy Book →
-Buy Book Layout → Sync from NetSuite**. Read-only towards NetSuite: SuiteQL
-queries only, nothing is ever written back.
+Every storefront gets its own catalog, reconciled against the NetSuite item
+master once a night (`render.yaml` cron `smartbuy-catalog-sync`, 07:00 UTC).
+Read-only towards NetSuite: SuiteQL queries only, nothing is ever written back.
 
 Set these on the web service **and** the cron job:
 
@@ -114,8 +113,8 @@ Set these on the web service **and** the cron job:
 - `NETSUITE_REALM` — the account id (e.g. `1234567`), upper-cased here.
 - `NETSUITE_BASE_URL` — the REST base, e.g. `https://1234567.suitetalk.api.netsuite.com`.
   Quotes and a pasted `htttps://` are repaired on read.
-- `NETSUITE_SYNC_COMPANY_SLUG` — the one company a run writes to (default: the
-  app's company).
+- `NETSUITE_SYNC_COMPANY_SLUG` — optional; the one company a single-company run
+  writes to (default: the app's company). The nightly `--all` run ignores it.
 
 The catalog a run keeps is the union of two sets: active items carrying at least
 one facet, and any item a buy-in period row points at (kits sold inside a window
@@ -126,10 +125,20 @@ in this file can go stale.
 Run it by hand before trusting the cron:
 
 ```
-python backend/scripts/sync_catalog.py                    # dry run, prints the report
-python backend/scripts/sync_catalog.py --apply            # writes
-python backend/scripts/sync_catalog.py --limit 200 --report /tmp/run.json
+python backend/scripts/sync_catalog.py --all              # dry run, every storefront
+python backend/scripts/sync_catalog.py --all --apply      # writes, every storefront
+python backend/scripts/sync_catalog.py --company phillips --apply --report /tmp/run.json
+python backend/scripts/sync_catalog.py --status           # when each store last synced
 ```
+
+One read of the item master feeds every store; each company is written in its
+own transaction, so a store that fails leaves its catalog untouched and the
+other stores still sync. A partial failure is visible three ways: the per-store
+outcome lines in the report, a non-zero exit code when any store failed, and
+`--status` — which reads the audit trail and prints one line per store with its
+active item count, when it last synced and whether the last attempt failed. The
+admin `GET /api/admin/catalog/sync` returns the same verdict as `last_run.status`
+for one company.
 
 A dry run is the same code path inside a transaction that is rolled back, so it
 is an honest preview. `python backend/scripts/check_catalog_sync.py` is the offline

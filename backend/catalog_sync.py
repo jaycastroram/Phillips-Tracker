@@ -1,4 +1,4 @@
-"""Reconcile one company's catalog against the NetSuite item master.
+"""Reconcile a company's catalog against the NetSuite item master.
 
 A catalog row is a *catalog entry*: a person decides what a survey asks and what
 a book prints. NetSuite is where the item's identity, name, facets and order
@@ -22,9 +22,11 @@ Three rules the whole file is built around:
   restored while NetSuite still calls it inactive. The old boot seed's
   resurrect-everything behaviour is the failure this rule exists for.
 
-Everything a run does happens in one transaction: a failure mid-scan leaves the
-catalog exactly as it was, and a dry run rolls back on purpose so it can be
-trusted as a preview.
+A company's reconciliation happens in one transaction: a failure mid-run leaves
+that catalog exactly as it was, and a dry run rolls back on purpose so it can be
+trusted as a preview. ``sync_all_catalogs`` reads the item master once and gives
+each storefront its own transaction on top of that scan, so one store's failure
+cannot undo another's night.
 """
 
 from __future__ import annotations
@@ -61,6 +63,7 @@ from netsuite import (
 PAGE_SIZE = 1000
 AUDIT_SHEET = "catalog"
 AUDIT_RUN = "catalog_sync"
+AUDIT_RUN_FAILED = "catalog_sync_failed"
 AUDIT_RETIRED = "catalog_item_archived"
 AUDIT_RESET = "catalog_item_reset"
 RETIRE_REASON = "netsuite_inactive"
@@ -85,6 +88,10 @@ class CatalogSyncReport:
     period_only: int = 0
     excluded: int = 0
     duration: float = 0.0
+    # "ok" or "failed". A failed report carries the reason and no counters: the
+    # company's catalog is exactly as the last successful run left it.
+    status: str = "ok"
+    error: str = ""
     notes: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
@@ -98,6 +105,45 @@ class CatalogSyncReport:
             f" {self.needs_name} need a name, {self.label_misses} unlabelled facet values,"
             f" {self.excluded} not in the catalog, {self.duration:.1f}s"
         )
+
+    def line(self) -> str:
+        """One line for a store: the outcome first, then the numbers or the reason."""
+        if self.status != "ok":
+            return f"{self.company}: FAILED — {self.error}"
+        return f"{self.company}: ok — {self.summary()}"
+
+
+@dataclass
+class CatalogSyncAllReport:
+    """Every storefront's outcome from one nightly run.
+
+    The item master is read once: the same account, the same rows. What differs
+    per company is the catalog the rows are written into, so each company is
+    reconciled in its own transaction and one store's failure leaves the others
+    exactly as they should be.
+    """
+
+    dry_run: bool = True
+    started_at: str = ""
+    finished_at: str = ""
+    duration: float = 0.0
+    ok: int = 0
+    failed: int = 0
+    companies: list[CatalogSyncReport] = field(default_factory=list)
+
+    def as_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    def failed_companies(self) -> list[CatalogSyncReport]:
+        return [report for report in self.companies if report.status != "ok"]
+
+    def totals(self) -> dict[str, int]:
+        """The counters a later reader cares about, summed over what did run."""
+        keys = ("active", "created", "updated", "retired")
+        return {
+            key: sum(getattr(report, key) for report in self.companies if report.status == "ok")
+            for key in keys
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -517,6 +563,79 @@ def _retire(conn: Any, company_id: int, rows: list[Any], reason: str, now: Any) 
     return retired
 
 
+def _reconcile_company(
+    conn: Any,
+    company: Any,
+    scan: Scan,
+    source: Any,
+    *,
+    started: float,
+    apply: bool,
+    user_email: str,
+) -> CatalogSyncReport:
+    """Write one company's catalog from an item-master scan. No commit here.
+
+    The caller owns the transaction: a nightly run commits (or rolls back) each
+    company on its own, so a failure in store number 20 cannot undo stores 1-19.
+    """
+    company = dict(company)
+    company_id = int(company["id"])
+    report = CatalogSyncReport(
+        company=str(company.get("slug") or company_id),
+        company_id=company_id,
+        dry_run=not apply,
+    )
+    candidates = scan.candidates
+    report.active = scan.active
+    report.scanned = scan.rows_read
+    report.excluded = scan.excluded
+    report.period_only = scan.period_only
+    if not candidates:
+        raise SourceError(
+            "NetSuite returned no facet-bearing active items; refusing to treat an empty"
+            " read as an empty catalog"
+        )
+
+    now = utc_now()
+    resolution = resolve_facets(conn, source, company_id, facet_value_ids(candidates))
+    report.label_misses = _label_misses(candidates, resolution)
+
+    existing, all_rows = _existing_rows(conn, company_id)
+    synced_at = now.isoformat()
+    for row in candidates:
+        item = map_item(row, resolution, synced_at)
+        current = existing.get(item.netsuite_item_id)
+        if current is None:
+            _create_row(conn, company_id, item, now)
+            report.created += 1
+            report.needs_name += 1 if item.needs_name else 0
+            continue
+        wrote, overridden, needs_name = _apply_existing(conn, current, item, now)
+        report.overridden += overridden
+        report.needs_name += needs_name
+        if wrote:
+            report.updated += 1
+        else:
+            report.unchanged += 1
+
+    report.retired = _retire_missing(
+        conn,
+        company_id,
+        all_rows,
+        seen=scan.seen,
+        inactive_ids=scan.inactive_ids,
+        complete=scan.complete,
+        now=now,
+    )
+    if not scan.complete:
+        report.notes.append(
+            "partial scan (--limit): items that did not appear were not retired"
+        )
+    report.duration = round(time.monotonic() - started, 2)
+    _audit(conn, company_id, AUDIT_RUN, after=report.as_dict(), user_email=user_email)
+    return report
+
+
 def sync_catalog(
     company: Any,
     *,
@@ -536,66 +655,14 @@ def sync_catalog(
     gone.
     """
     started = time.monotonic()
-    company = dict(company)
-    company_id = int(company["id"])
-    report = CatalogSyncReport(
-        company=str(company.get("slug") or company_id),
-        company_id=company_id,
-        dry_run=not apply,
-    )
     source = client or client_from_env()
-    now = utc_now()
 
     conn = connect()
     try:
         scan = _scan(source, limit, log=log, page_size=page_size)
-        candidates = scan.candidates
-        report.active = scan.active
-        report.scanned = scan.rows_read
-        report.excluded = scan.excluded
-        report.period_only = scan.period_only
-        if not candidates:
-            raise SourceError(
-                "NetSuite returned no facet-bearing active items; refusing to treat an empty"
-                " read as an empty catalog"
-            )
-
-        resolution = resolve_facets(conn, source, company_id, facet_value_ids(candidates))
-        report.label_misses = _label_misses(candidates, resolution)
-
-        existing, all_rows = _existing_rows(conn, company_id)
-        synced_at = now.isoformat()
-        for row in candidates:
-            item = map_item(row, resolution, synced_at)
-            current = existing.get(item.netsuite_item_id)
-            if current is None:
-                _create_row(conn, company_id, item, now)
-                report.created += 1
-                report.needs_name += 1 if item.needs_name else 0
-                continue
-            wrote, overridden, needs_name = _apply_existing(conn, current, item, now)
-            report.overridden += overridden
-            report.needs_name += needs_name
-            if wrote:
-                report.updated += 1
-            else:
-                report.unchanged += 1
-
-        report.retired = _retire_missing(
-            conn,
-            company_id,
-            all_rows,
-            seen=scan.seen,
-            inactive_ids=scan.inactive_ids,
-            complete=scan.complete,
-            now=now,
+        report = _reconcile_company(
+            conn, company, scan, source, started=started, apply=apply, user_email=user_email
         )
-        if not scan.complete:
-            report.notes.append(
-                "partial scan (--limit): items that did not appear were not retired"
-            )
-        report.duration = round(time.monotonic() - started, 2)
-        _audit(conn, company_id, AUDIT_RUN, after=report.as_dict(), user_email=user_email)
         if apply:
             conn.commit()
         else:
@@ -606,6 +673,201 @@ def sync_catalog(
     finally:
         conn.close()
     return report
+
+
+def storefront_companies(conn: Any) -> list[Any]:
+    """Every company that answers a storefront, in a stable order.
+
+    ``is_active`` is what the public route checks before it serves a store, so
+    it is the definition used here too: an inactive company has no storefront to
+    keep a catalog for. A blank slug has no address either.
+    """
+    return execute(
+        conn,
+        "SELECT * FROM companies WHERE is_active = ? AND trim(slug) <> '' ORDER BY name ASC, id ASC",
+        (True,),
+    ).fetchall()
+
+
+def _failed_report(company: Any, *, apply: bool, started: float, error: Any) -> CatalogSyncReport:
+    """A company's outcome when the run could not reconcile it at all."""
+    company = dict(company)
+    return CatalogSyncReport(
+        company=str(company.get("slug") or company.get("id") or ""),
+        company_id=int(company["id"]),
+        dry_run=not apply,
+        duration=round(time.monotonic() - started, 2),
+        status="failed",
+        error=str(error),
+    )
+
+
+def record_failure(company_id: int, error: Any, *, user_email: str = SYSTEM_USER_EMAIL) -> None:
+    """Commit a failed attempt as its own audit row.
+
+    The reconciliation transaction is rolled back on failure — that is what
+    keeps a store's catalog intact — so the failure cannot ride in the run's
+    audit row. It gets its own connection and its own commit, which is what
+    makes a bad night visible to `last_run` and `sync_status`.
+    """
+    conn = connect()
+    try:
+        _audit(
+            conn,
+            int(company_id),
+            AUDIT_RUN_FAILED,
+            after={"error": str(error), "at": utc_now().isoformat()},
+            user_email=user_email,
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def sync_all_catalogs(
+    companies: list[Any] | None = None,
+    *,
+    client: SuiteQLClient | None = None,
+    apply: bool = False,
+    limit: int | None = None,
+    page_size: int = PAGE_SIZE,
+    user_email: str = SYSTEM_USER_EMAIL,
+    log: Any = None,
+) -> CatalogSyncAllReport:
+    """Reconcile every storefront's catalog from one read of the item master.
+
+    ``companies`` defaults to every active company with a slug. The scan happens
+    once — it is the same NetSuite account either way — and each company is then
+    written in its own transaction. A company that raises is recorded as failed
+    and the run carries on: a broken store must not cost the other 50 theirs.
+    """
+    started = time.monotonic()
+    result = CatalogSyncAllReport(dry_run=not apply, started_at=utc_now().isoformat())
+
+    if companies is None:
+        with connect() as conn:
+            companies = storefront_companies(conn)
+    companies = [dict(company) for company in companies]
+
+    scan: Scan | None = None
+    scan_error: Exception | None = None
+    source: Any = client
+    try:
+        source = client or client_from_env()
+        scan = _scan(source, limit, log=log, page_size=page_size)
+    except Exception as error:  # no client or no read: no company can sync
+        scan_error = error
+
+    for company in companies:
+        company_started = time.monotonic()
+        if scan_error is not None or scan is None:
+            report = _failed_report(company, apply=apply, started=company_started, error=scan_error)
+            result.companies.append(report)
+            if apply:
+                try:
+                    record_failure(report.company_id, scan_error, user_email=user_email)
+                except Exception:
+                    pass
+            continue
+
+        conn = connect()
+        failure: Exception | None = None
+        try:
+            report = _reconcile_company(
+                conn, company, scan, source,
+                started=company_started, apply=apply, user_email=user_email,
+            )
+            if apply:
+                conn.commit()
+            else:
+                conn.rollback()
+        except Exception as error:
+            try:
+                conn.rollback()
+            except Exception:
+                pass  # a dead connection is why this store failed; the run goes on
+            report = _failed_report(company, apply=apply, started=company_started, error=error)
+            failure = error
+        finally:
+            conn.close()
+        if failure is not None and apply:
+            # Its own connection, after the write transaction is gone, so the
+            # record cannot be rolled back with the run it describes.
+            try:
+                record_failure(report.company_id, failure, user_email=user_email)
+            except Exception:
+                pass
+        result.companies.append(report)
+
+    result.ok = sum(1 for report in result.companies if report.status == "ok")
+    result.failed = sum(1 for report in result.companies if report.status != "ok")
+    result.finished_at = utc_now().isoformat()
+    result.duration = round(time.monotonic() - started, 2)
+    return result
+
+
+def _last_audit(conn: Any, company_id: int, actions: tuple[str, ...]) -> Any:
+    placeholders = ", ".join("?" for _ in actions)
+    return execute(
+        conn,
+        f"SELECT * FROM audit_logs WHERE company_id = ? AND action IN ({placeholders})"
+        " ORDER BY created_at DESC, id DESC LIMIT 1",
+        (company_id, *actions),
+    ).fetchone()
+
+
+def _stamp(row: Any, column: str) -> str:
+    if row is None:
+        return ""
+    value = row[column]
+    return str(value) if value else ""
+
+
+def sync_status(conn: Any) -> list[dict[str, Any]]:
+    """One line per storefront: when it last synced, and whether it worked.
+
+    This is what a person reads to answer "is Phillips current, and did last
+    night's run fail anywhere?". It reads the audit trail only — no NetSuite, no
+    network — and it lists a store whose last attempt failed as failed rather
+    than showing the older success.
+    """
+    rows = []
+    for company in storefront_companies(conn):
+        company_id = int(company["id"])
+        ok_row = _last_audit(conn, company_id, (AUDIT_RUN,))
+        failed_row = _last_audit(conn, company_id, (AUDIT_RUN_FAILED,))
+        last = _last_audit(conn, company_id, (AUDIT_RUN, AUDIT_RUN_FAILED))
+        report: dict[str, Any] = {}
+        if last is not None:
+            try:
+                report = json.loads(last["after_json"] or "{}")
+            except (TypeError, ValueError):
+                report = {}
+        items = execute(
+            conn,
+            "SELECT COUNT(*) AS n FROM survey_items WHERE company_id = ? AND is_active = ?",
+            (company_id, True),
+        ).fetchone()
+        rows.append(
+            {
+                "company": str(company["slug"]),
+                "company_id": company_id,
+                "name": str(company["name"]),
+                "items": int(items["n"] if items is not None else 0),
+                "last_status": (
+                    "failed" if last is not None and last["action"] == AUDIT_RUN_FAILED
+                    else "ok" if last is not None
+                    else "never"
+                ),
+                # Postgres hands back a datetime, SQLite a string: one shape out.
+                "last_at": _stamp(last, "created_at"),
+                "last_error": report.get("error", "") if last is not None else "",
+                "last_ok_at": _stamp(ok_row, "created_at"),
+                "last_failed_at": _stamp(failed_row, "created_at"),
+            }
+        )
+    return rows
+
 
 
 def _label_misses(candidates: Iterable[dict[str, Any]], resolution: FacetResolution) -> int:
@@ -688,12 +950,12 @@ def reset_to_netsuite(conn: Any, row: Any, *, user_email: str = SYSTEM_USER_EMAI
 
 
 def last_run(conn: Any, company_id: int) -> dict[str, Any] | None:
-    """The newest sync audit row for this company, as the report it recorded."""
-    row = execute(
-        conn,
-        "SELECT * FROM audit_logs WHERE company_id = ? AND action = ? ORDER BY created_at DESC, id DESC LIMIT 1",
-        (company_id, AUDIT_RUN),
-    ).fetchone()
+    """The newest sync attempt for this company, as the report it recorded.
+
+    A failed attempt is the newest attempt: showing the old success above the
+    item list while last night's run failed is the lie this avoids.
+    """
+    row = _last_audit(conn, company_id, (AUDIT_RUN, AUDIT_RUN_FAILED))
     if row is None:
         return None
     try:
@@ -703,5 +965,7 @@ def last_run(conn: Any, company_id: int) -> dict[str, Any] | None:
     return {
         "created_at": row["created_at"],
         "user_email": row["user_email"],
+        "status": "failed" if row["action"] == AUDIT_RUN_FAILED else "ok",
+        "error": report.get("error", "") if row["action"] == AUDIT_RUN_FAILED else "",
         "report": report,
     }

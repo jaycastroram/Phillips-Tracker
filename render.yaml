@@ -32,19 +32,23 @@ services:
       - key: NETSUITE_BASE_URL
         sync: false
 
-  # Nightly reconciliation of the catalog against the NetSuite item master,
-  # 07:00 UTC. Read-only towards NetSuite; the catalog writes are ours.
+  # Nightly reconciliation of every storefront's catalog against the NetSuite
+  # item master, 07:00 UTC. One read of the item master; one transaction per
+  # company, so a store that fails does not cost the others theirs. Exits
+  # non-zero when any store failed. Read-only towards NetSuite.
   - type: cron
     name: smartbuy-catalog-sync
     runtime: python
     schedule: "0 7 * * *"
     buildCommand: python -m pip install -r backend/requirements.txt
-    startCommand: python backend/scripts/sync_catalog.py --apply
+    startCommand: python backend/scripts/sync_catalog.py --all --apply
     envVars:
       - key: DATABASE_URL
         fromDatabase:
           name: smartbuy-tracker-db
           property: connectionString
+      # Not read by --all (that mode covers every storefront); kept so a manual
+      # single-company run on this service behaves as it always did.
       - key: NETSUITE_SYNC_COMPANY_SLUG
         sync: false
       - key: NETSUITE_CONSUMER_KEY

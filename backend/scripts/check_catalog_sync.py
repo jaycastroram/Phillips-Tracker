@@ -27,12 +27,18 @@ What it proves:
 6.  hand-created and from-tracker rows are untouched
 7.  a dry run leaves the database byte-identical
 8.  a client that dies mid-scan writes nothing
+9.  the admin route: who may call it, and what it returns
+10. every storefront in one nightly run: the selection, one transaction per
+    store, a failed store that stays intact while the others commit, the failure
+    in the audit trail, the per-store status line and the non-zero exit
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
+import io
 import json
 import os
 import re
@@ -887,8 +893,274 @@ def section_routes(company_id: int, client: FakeSuiteQL) -> None:
         client.remove(111)
 
 
+ALL_SLUGS = ("check-all-one", "check-all-two", "check-all-off")
+
+
+def purge_company(conn: Any, slug: str) -> None:
+    row = execute(conn, "SELECT id FROM companies WHERE slug = ?", (slug,)).fetchone()
+    if row is None:
+        return
+    company_id = int(row["id"])
+    execute(conn, "DELETE FROM survey_responses WHERE company_id = ?", (company_id,))
+    execute(conn, "DELETE FROM survey_period_items WHERE survey_period_id IN"
+            " (SELECT id FROM survey_periods WHERE company_id = ?)", (company_id,))
+    execute(conn, "DELETE FROM survey_periods WHERE company_id = ?", (company_id,))
+    execute(conn, "DELETE FROM survey_items WHERE company_id = ?", (company_id,))
+    execute(conn, "DELETE FROM audit_logs WHERE company_id = ?", (company_id,))
+    execute(conn, "DELETE FROM netsuite_facet_values WHERE company_id = ?", (company_id,))
+    execute(conn, "DELETE FROM survey_layouts WHERE company_id = ?", (company_id,))
+    execute(conn, "DELETE FROM buy_book_layouts WHERE company_id = ?", (company_id,))
+    execute(conn, "DELETE FROM companies WHERE id = ?", (company_id,))
+
+
+def make_named_company(conn: Any, slug: str, name: str, *, active: bool = True) -> dict[str, Any]:
+    execute(conn, "INSERT INTO companies (slug, name, netsuite_image_base) VALUES (?, ?, '')", (slug, name))
+    company_id = int(execute(conn, "SELECT id FROM companies WHERE slug = ?", (slug,)).fetchone()["id"])
+    if not active:
+        execute(conn, "UPDATE companies SET is_active = ? WHERE id = ?", (False, company_id))
+    return dict(execute(conn, "SELECT * FROM companies WHERE id = ?", (company_id,)).fetchone())
+
+
+def audit_actions(conn: Any, company_id: int) -> list[str]:
+    return [
+        str(row["action"])
+        for row in execute(
+            conn, "SELECT action FROM audit_logs WHERE company_id = ? ORDER BY id", (company_id,)
+        ).fetchall()
+    ]
+
+
+def audit_actions_of(company_id: int) -> list[str]:
+    with connect() as conn:
+        return audit_actions(conn, company_id)
+
+
+def load_sync_script() -> Any:
+    """The CLI as a module, so its exit code can be exercised without NetSuite."""
+    import importlib.util
+
+    path = Path(__file__).with_name("sync_catalog.py")
+    spec = importlib.util.spec_from_file_location("sync_catalog_script", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def section_all_stores(client: FakeSuiteQL) -> None:
+    """One nightly run, every storefront: selection, isolation, visibility."""
+    print("\n10. Every storefront in one nightly run")
+    with connect() as conn:
+        for slug in ALL_SLUGS:
+            purge_company(conn, slug)
+        one = make_named_company(conn, "check-all-one", "All One")
+        two = make_named_company(conn, "check-all-two", "All Two")
+        off = make_named_company(conn, "check-all-off", "All Off", active=False)
+        selected = {str(row["slug"]) for row in catalog_sync.storefront_companies(conn)}
+
+    check("an active store is selected", "check-all-one" in selected, sorted(selected))
+    check("a second active store is selected", "check-all-two" in selected, sorted(selected))
+    check("a company with no storefront is not", "check-all-off" not in selected, sorted(selected))
+
+    with connect() as conn:
+        before_one, before_two = digest(conn, one["id"]), digest(conn, two["id"])
+    preview = catalog_sync.sync_all_catalogs(client=client, apply=False)
+    with connect() as conn:
+        after_one, after_two = digest(conn, one["id"]), digest(conn, two["id"])
+    check("a dry run of the whole night touches no store",
+          (before_one, before_two) == (after_one, after_two))
+    check("it reports every selected storefront and no one else",
+          {report.company for report in preview.companies} == selected,
+          (sorted(report.company for report in preview.companies), sorted(selected)))
+    check("every store in it is a dry run",
+          all(report.dry_run for report in preview.companies), preview.dry_run)
+
+    print("\n10b. Two stores, one read, each written in its own transaction")
+    run = catalog_sync.sync_all_catalogs([one, two], client=client, apply=True)
+    with connect() as conn:
+        one_rows = catalog(conn, one["id"])
+        two_rows = catalog(conn, two["id"])
+        off_rows = rows(conn, off["id"])
+    check("both stores synced", run.ok == 2 and run.failed == 0, (run.ok, run.failed))
+    check("each store got its own catalog", len(one_rows) == 6 and len(two_rows) == 6,
+          (len(one_rows), len(two_rows)))
+    check("the inactive company holds nothing", off_rows == [], len(off_rows))
+    check("each store's audit says it ran",
+          all(catalog_sync.AUDIT_RUN in audit_actions_of(company["id"]) for company in (one, two)),
+          [audit_actions_of(company["id"]) for company in (one, two)])
+
+    print("\n10c. One store fails; the other still commits")
+    real_resolve = catalog_sync.resolve_facets
+
+    def fail_on_two(conn: Any, source: Any, company_id: int, values: Any, batch: int = 200):
+        if int(company_id) == int(two["id"]):
+            raise RuntimeError("facet list timed out (fake)")
+        return real_resolve(conn, source, company_id, values, batch=batch)
+
+    catalog_sync.resolve_facets = fail_on_two
+    try:
+        partial = catalog_sync.sync_all_catalogs([one, two], client=client, apply=True)
+    finally:
+        catalog_sync.resolve_facets = real_resolve
+
+    with connect() as conn:
+        one_after = catalog(conn, one["id"])
+        two_after = catalog(conn, two["id"])
+        two_audit = audit_actions(conn, two["id"])
+        failure_rows = execute(
+            conn,
+            "SELECT * FROM audit_logs WHERE company_id = ? AND action = ? ORDER BY id DESC LIMIT 1",
+            (two["id"], catalog_sync.AUDIT_RUN_FAILED),
+        ).fetchall()
+    failed = [report for report in partial.companies if report.status != "ok"]
+    check("the run reports one failure, not a crash", partial.ok == 1 and partial.failed == 1,
+          (partial.ok, partial.failed))
+    check("it names the store that failed", [report.company for report in failed] == ["check-all-two"],
+          [report.company for report in failed])
+    check("the healthy store still synced", len(one_after) == 6, len(one_after))
+    check("the failed store kept its whole catalog", len(two_after) == 6, len(two_after))
+    check("no partial write landed in it",
+          {key: row["updated_at"] for key, row in two_after.items()}
+          == {key: row["updated_at"] for key, row in two_rows.items()}, "updated_at moved")
+    check("the failure is in the audit trail", bool(failure_rows), two_audit)
+    check("it carries the reason",
+          bool(failure_rows) and "facet list timed out" in (failure_rows[0]["after_json"] or ""),
+          failure_rows[0]["after_json"] if failure_rows else None)
+
+    with connect() as conn:
+        last_two = catalog_sync.last_run(conn, two["id"])
+        statuses = {row["company"]: row for row in catalog_sync.sync_status(conn)}
+    check("last_run reports the failure, not the older success",
+          last_two is not None and last_two["status"] == "failed", last_two)
+    check("and carries the reason", (last_two or {}).get("error", "").find("facet list timed out") >= 0,
+          (last_two or {}).get("error"))
+    check("the status line marks the store failed",
+          statuses["check-all-two"]["last_status"] == "failed", statuses["check-all-two"])
+    check("it still shows the catalog it kept",
+          statuses["check-all-two"]["items"] == 6, statuses["check-all-two"]["items"])
+    check("the healthy store's status line is ok",
+          statuses["check-all-one"]["last_status"] == "ok", statuses["check-all-one"])
+    check("it dates the last success", bool(statuses["check-all-one"]["last_ok_at"]), statuses["check-all-one"])
+    check("a company with no storefront is not in the status list",
+          "check-all-off" not in statuses, sorted(statuses))
+
+    print("\n10c2. A store that dies mid-write keeps nothing half-written")
+    with connect() as conn:
+        execute(conn, "DELETE FROM survey_items WHERE company_id = ?", (two["id"],))
+    real_create = catalog_sync._create_row
+    calls = {"n": 0}
+
+    def explode(*args: Any, **kwargs: Any):
+        calls["n"] += 1
+        if calls["n"] == 3:
+            raise RuntimeError("the database went away mid-write (fake)")
+        return real_create(*args, **kwargs)
+
+    catalog_sync._create_row = explode
+    try:
+        crashed = catalog_sync.sync_all_catalogs([one, two], client=client, apply=True)
+    finally:
+        catalog_sync._create_row = real_create
+    with connect() as conn:
+        one_rows = catalog(conn, one["id"])
+        two_rows = catalog(conn, two["id"])
+        two_audit = audit_actions(conn, two["id"])
+    check("the healthy store committed anyway", len(one_rows) == 6 and crashed.ok == 1, len(one_rows))
+    check("the store that died holds no partial catalog", two_rows == {}, sorted(two_rows))
+    check("its failure is on record", catalog_sync.AUDIT_RUN_FAILED in two_audit, two_audit[-3:])
+
+    print("\n10d. The next night heals the failed store")
+    healed = catalog_sync.sync_all_catalogs([two], client=client, apply=True)
+    with connect() as conn:
+        last_two = catalog_sync.last_run(conn, two["id"])
+        statuses = {row["company"]: row for row in catalog_sync.sync_status(conn)}
+        failure_row = execute(
+            conn,
+            "SELECT * FROM audit_logs WHERE company_id = ? AND action = ? ORDER BY id DESC LIMIT 1",
+            (two["id"], catalog_sync.AUDIT_RUN_FAILED),
+        ).fetchone()
+    check("the store syncs again", healed.ok == 1 and healed.failed == 0, (healed.ok, healed.failed))
+    check("last_run is a success again", last_two is not None and last_two["status"] == "ok", last_two)
+    check("the status line is ok", statuses["check-all-two"]["last_status"] == "ok",
+          statuses["check-all-two"])
+    check("the old failure is still on record", failure_row is not None, failure_row)
+
+    print("\n10e. A read that fails before any store fails every store, visibly")
+    failing = client.copy()
+    failing.fail_on_scan = 1
+    blocked = catalog_sync.sync_all_catalogs([one, two], client=failing, apply=True)
+    with connect() as conn:
+        one_last = catalog_sync.last_run(conn, one["id"])
+        failures = {
+            company["slug"]: execute(
+                conn,
+                "SELECT COUNT(*) AS n FROM audit_logs WHERE company_id = ? AND action = ?",
+                (company["id"], catalog_sync.AUDIT_RUN_FAILED),
+            ).fetchone()["n"]
+            for company in (one, two)
+        }
+    check("every store is reported failed", blocked.ok == 0 and blocked.failed == 2,
+          (blocked.ok, blocked.failed))
+    check("each failure names the read", all(
+        "went away" in report.error for report in blocked.companies
+    ), [report.error for report in blocked.companies])
+    check("each store's last_run is that failure", one_last is not None and one_last["status"] == "failed",
+          one_last)
+    check("every store recorded its failed attempt",
+          failures["check-all-one"] >= 1 and failures["check-all-two"] >= 2, failures)
+    with connect() as conn:
+        still_there = catalog(conn, one["id"])
+    check("a failed read leaves the catalogs as they were", len(still_there) == 6, len(still_there))
+
+    print("\n10f. The status command, and the exit code a person's cron sees")
+    script = load_sync_script()
+    with connect() as conn:
+        status_rows = catalog_sync.sync_status(conn)
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        script.print_status(status_rows, False)
+    printed = buffer.getvalue()
+    check("the status command prints a header and a line per store",
+          printed.count("\n") >= len(status_rows) + 1, printed[:200])
+    check("a line names the store and its item count",
+          "check-all-one" in printed and "check-all-two" in printed, printed[:400])
+    check("a failed store's line carries the reason",
+          "FAILED" in printed, printed[:1200])
+
+    clean = catalog_sync.CatalogSyncAllReport(
+        dry_run=True, ok=2, failed=0,
+        companies=[catalog_sync.CatalogSyncReport(company="a"),
+                   catalog_sync.CatalogSyncReport(company="b")],
+    )
+    broken = catalog_sync.CatalogSyncAllReport(
+        dry_run=True, ok=1, failed=1,
+        companies=[catalog_sync.CatalogSyncReport(company="a"),
+                   catalog_sync.CatalogSyncReport(company="b", status="failed", error="boom")],
+    )
+    names = argparse.Namespace(apply=True, limit=None, report="", json=False)
+    real_all = script.sync_all_catalogs
+    try:
+        script.sync_all_catalogs = lambda **kwargs: clean
+        with contextlib.redirect_stdout(io.StringIO()):
+            code_clean = script.run_all(names)
+        script.sync_all_catalogs = lambda **kwargs: broken
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            code_partial = script.run_all(names)
+    finally:
+        script.sync_all_catalogs = real_all
+    check("a clean night exits zero", code_clean == 0, code_clean)
+    check("a partial failure exits non-zero", code_partial == 1, code_partial)
+    check("and the cron log names the store that failed",
+          "b: FAILED" in buffer.getvalue() and "1 of 2 storefronts synced" in buffer.getvalue(),
+          buffer.getvalue()[-300:])
+
+    with connect() as conn:
+        for slug in ALL_SLUGS:
+            purge_company(conn, slug)
+
+
 def section_live() -> None:
-    print("\n9. Live read (only with credentials)")
+    print("\n11. Live read (only with credentials)")
     from catalog_sync import read_item_rows
     from netsuite import client_from_env
 
@@ -928,6 +1200,7 @@ def main() -> int:
         section_dry_run(company_id, client)
         section_failure(company_id, client)
         section_routes(company_id, client)
+        section_all_stores(account().copy())
         if args.live:
             section_live()
     finally:
