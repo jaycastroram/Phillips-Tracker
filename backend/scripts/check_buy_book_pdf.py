@@ -187,20 +187,24 @@ def login(client: TestClient, email: str, password: str) -> dict[str, str]:
 
 
 def render(client: TestClient, headers: dict[str, str] | None, payload: dict | None = None):
+    body = dict(payload or {})
+    if CURRENT_LAYERS is not None:
+        body["page_break_layers"] = CURRENT_LAYERS
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        response = client.post("/api/admin/buy-book/pdf", headers=headers or {}, json=payload or {})
+        response = client.post("/api/admin/buy-book/pdf", headers=headers or {}, json=body)
     return response, list(caught)
 
 
+# The stack the next render asks for. The PDF takes it from the request, the
+# same way the print page would; nothing is stored, so there is no layout row to
+# set up first.
+CURRENT_LAYERS: list[dict] | None = None
+
+
 def set_layers(client: TestClient, headers: dict[str, str], company_id: int, layers: list[dict]) -> None:
-    response = client.put(
-        "/api/admin/buy-book-layout",
-        headers=headers,
-        params={"company_id": company_id},
-        json={"filter_fields": ["brand", "channel", "product_type"], "page_break_layers": layers, "items": []},
-    )
-    assert response.status_code == 200, response.text
+    global CURRENT_LAYERS
+    CURRENT_LAYERS = layers
 
 
 def read_pdf(payload: bytes) -> PdfReader:

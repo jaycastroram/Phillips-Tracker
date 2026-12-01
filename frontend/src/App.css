@@ -4054,6 +4054,53 @@ td textarea {
   color: #1a6b3c;
 }
 
+/* The Buy Book operations screen: the link, the sync and the item table. */
+.catalog-page {
+  display: grid;
+  gap: 16px;
+  align-items: start;
+}
+
+.catalog-page .table-card,
+.catalog-page .catalog-card {
+  padding: 16px 18px;
+  border: 1px solid var(--brand-gridline);
+  border-radius: 22px;
+  background: var(--brand-white);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.1);
+}
+
+.catalog-page .catalog-card p {
+  margin: 0 0 10px;
+}
+
+.catalog-page .table-tools {
+  padding: 0 0 8px;
+}
+
+.catalog-page .table-scroll {
+  height: auto;
+  max-height: 68vh;
+}
+
+.catalog-page h2 {
+  margin: 0 0 6px;
+  font-size: 1rem;
+}
+
+.catalog-note {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: #666;
+}
+
+.catalog-item-number {
+  margin: 2px 0 0;
+  font-size: 0.75rem;
+  letter-spacing: 0.04em;
+  color: var(--muted, #667085);
+}
+
 /* Catalog sync: the last run and the per-item way back to NetSuite. */
 .catalog-sync-last {
   margin: 6px 0 0;

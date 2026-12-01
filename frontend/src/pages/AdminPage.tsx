@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { PromptModal } from '../components/PromptModal'
+import { CatalogPage } from './CatalogPage'
 import { StatusMultiSelect } from '../components/StatusMultiSelect'
 import { SHEET_ORDER } from '../constants'
 import type {
@@ -299,11 +300,12 @@ export function AdminPage({
       {kanbanMessage && <div className="success">{kanbanMessage}</div>}
 
       <div className="admin-tabs" role="tablist" aria-label="Admin settings sections">
-        {(['users', 'companies', 'statuses', 'kanban'] as AdminSettingsTab[]).map((t) => (
+        {(['users', 'companies', 'statuses', 'kanban', 'catalog'] as AdminSettingsTab[]).map((t) => (
           <button key={t} className={tab === t ? 'active' : ''} type="button" onClick={() => setTab(t)}>
             {t === 'users' ? 'Manage Users'
               : t === 'companies' ? 'Companies'
               : t === 'statuses' ? 'Manage Statuses'
+              : t === 'catalog' ? 'Buy Book'
               : 'Kanban Settings'}
           </button>
         ))}
@@ -460,6 +462,14 @@ export function AdminPage({
             })}
           </div>
         </section>
+      )}
+
+      {tab === 'catalog' && (
+        <CatalogPage
+          apiFetch={apiFetch}
+          companyId={workingCompanyId}
+          isAdmin={_currentUser.role === 'admin'}
+        />
       )}
 
       {tab === 'kanban' && (

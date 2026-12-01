@@ -395,10 +395,10 @@ def main() -> int:
               repr(default_row.get("image_url") if default_row else None))
 
         buy_book_view = client.get(
-            "/api/admin/buy-book-layout", headers=headers, params={"company_id": company_id}
+            "/api/admin/catalog/items", headers=headers, params={"company_id": company_id}
         ).json().get("items", [])
         buy_book_row = next((row for row in buy_book_view if row["id"] == survey_item_id), None)
-        check("the buy-book layout carries the stored item image",
+        check("the catalog screen carries the stored item image",
               buy_book_row is not None and buy_book_row.get("image_url") == expected,
               repr(buy_book_row.get("image_url") if buy_book_row else None))
 

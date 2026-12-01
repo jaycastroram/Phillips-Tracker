@@ -1,26 +1,24 @@
-"""Acceptance check for the Buy Book's layered page breaks.
+"""Acceptance check for the Buy Book's order, headings and page breaks after the
+admin Buy Book Layout screen was retired.
 
-Runs against the app's configured database and a temporary client. It writes a
-small set of catalog rows with known facets, so the expected grouping is
-unambiguous, and removes them again at the end.
+Runs against the app's configured database and a temporary client.
 
     python backend/scripts/check_buy_book_layers.py
     python backend/scripts/check_buy_book_layers.py --company phillips --keep
 
 What it proves:
 
-1. a layout with nothing saved behaves as one Brand layer that breaks pages
-2. Brand -> Key Program, both ticked, gives one page per brand/program pair
-3. unticking New page on the second layer removes the extra breaks
-4. layer values keep the catalog's order, with blank facets sorted last
-5. a blank facet forms its own group and still breaks when its layer breaks
-6. the stack round-trips through PUT and GET
-7. a layout saved before layers existed (group_by only) reads as one layer
-8. the public Buy Book carries the derived breaks and nested headings
-9. the manual per-item page break no longer affects the public Buy Book
-10. spellings of one value ("Tito's" / "TITO'S ") stay in one group
-11. a repeated facet and a fifth layer are refused with 400
-12. a layout saved with no grouping stays ungrouped
+1. the admin layout route is gone (GET and PUT both 404)
+2. the public book carries the print page's default stack: Brand -> Channel ->
+   Product Type, no page break, and the default filters
+3. a stored layout row cannot change the book: the payload and the item order
+   are identical before and after writing a hostile one straight into the table
+4. the default stack keeps the catalog's order inside each group, blanks last,
+   and derives the headings a page draws
+5. the admin catalog list (what operations still needs) returns the items with
+   their NetSuite flags
+6. the PDF's default book is the whole active catalog, not the retired
+   ``in_buy_book`` ticks
 """
 
 from __future__ import annotations
@@ -38,10 +36,15 @@ from fastapi.testclient import TestClient  # noqa: E402
 from app import app  # noqa: E402
 from config import ADMIN_EMAIL, ADMIN_PASSWORD, DEFAULT_COMPANY_SLUG  # noqa: E402
 from database import (  # noqa: E402
+    DEFAULT_BUY_BOOK_LAYERS,
+    DEFAULT_SURVEY_FILTER_FIELDS,
     apply_buy_book_layers,
+    buy_book_pdf_rows,
     connect,
+    ensure_buy_book_layout,
     execute,
     fetch_company_by_slug,
+    survey_item_to_public,
 )
 from init_db import init_db  # noqa: E402
 
@@ -88,7 +91,6 @@ def make_items(conn: Any, company_id: int) -> list[int]:
             (company_id, f"{MARK} {name}", brand, channel, program, product_type,
              True, 1, 1, index, index, index),
         )
-        # lastrowid is SQLite-only; the name marks the row on both backends.
         row = execute(
             conn,
             "SELECT id FROM survey_items WHERE company_id = ? AND item_name = ?",
@@ -98,41 +100,14 @@ def make_items(conn: Any, company_id: int) -> list[int]:
     return ids
 
 
-def render_book(
-    client: TestClient,
-    headers: dict[str, str],
-    params: dict[str, Any],
-) -> dict[str, Any]:
-    """Render the buy book the way the PDF pass will: the stored stack over the rows.
-
-    The public buy-book surface is gone, so the grouping comes from
-    ``apply_buy_book_layers`` on the admin layout's own rows — the call the
-    public route used to make.
-    """
-    layout = client.get("/api/admin/buy-book-layout", headers=headers, params=params).json()
-    return {
-        "items": apply_buy_book_layers(layout["items"], layout["page_break_layers"]),
-        "page_break_layers": layout["page_break_layers"],
-    }
-
-
-def pages_of(items: list[dict[str, Any]]) -> list[list[str]]:
-    pages: list[list[str]] = []
-    current: list[str] = []
-    for item in items:
-        if item["page_break_before"] and current:
-            pages.append(current)
-            current = []
-        current.append(item["item_name"].replace(f"{MARK} ", ""))
-    if current:
-        pages.append(current)
-    return pages
+def names_of(items: list[dict[str, Any]]) -> list[str]:
+    return [str(item["item_name"]).replace(f"{MARK} ", "") for item in items]
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--company", default=DEFAULT_COMPANY_SLUG)
-    parser.add_argument("--keep", action="store_true", help="leave the test rows and layout in place")
+    parser.add_argument("--keep", action="store_true", help="leave the test rows in place")
     args = parser.parse_args()
 
     init_db()
@@ -149,174 +124,141 @@ def main() -> None:
         ).fetchone()
         item_ids = make_items(conn, company_id)
 
-    params = {"company_id": company_id}
     try:
-        items = [f"{MARK} {name}" for *_, name in ITEMS]
+        print("\n1. The admin Buy Book Layout route is gone")
+        # The SPA fallback answers unknown GETs with the app shell, so the route
+        # table is the honest check, not a status code.
+        routes = app.openapi()["paths"]
+        check("no GET strip is registered", "/api/admin/buy-book-layout" not in routes, sorted(routes)[:3])
+        gone = client.get("/api/admin/buy-book-layout", headers=headers, params={"company_id": company_id})
+        check("an old caller gets no layout JSON", "page_break_layers" not in gone.text, gone.text[:80])
 
-        print("\n1. Default: nothing saved is one Brand layer that breaks")
-        client.put("/api/admin/buy-book-layout", headers=headers, params=params,
-                   json={"filter_fields": ["brand", "channel", "product_type"], "page_break_layers": [], "items": []})
-        with connect() as conn:
-            execute(conn, "UPDATE buy_book_layouts SET page_break_layers_json = NULL, group_by = 'brand' WHERE company_id = ?", (company_id,))
-        layout = client.get("/api/admin/buy-book-layout", headers=headers, params=params).json()
-        check("layers read as one Brand layer", layout["page_break_layers"] == [{"field": "brand", "new_page": True}], layout["page_break_layers"])
-
-        book = render_book(client, headers, params)
-        mine = [item for item in book["items"] if item["item_name"] in items]
-        check("public payload carries the stack", book.get("page_break_layers") == [{"field": "brand", "new_page": True}], book.get("page_break_layers"))
-        check("a page per brand", pages_of(mine) == [["A1", "A2", "A3"], ["B1", "B2"], ["Unbranded"]], pages_of(mine))
-
-        print("\n2. Brand -> Key Program, both breaking")
-        client.put("/api/admin/buy-book-layout", headers=headers, params=params, json={
-            "filter_fields": ["brand", "channel", "product_type"],
-            "page_break_layers": [{"field": "brand", "new_page": True}, {"field": "key_program", "new_page": True}],
-            "items": [],
-        })
-        book = render_book(client, headers, params)
-        mine = [item for item in book["items"] if item["item_name"] in items]
-        # Within a brand the program values keep the catalog's order - Spring
-        # before Fall, because A1 comes first - and a blank sorts last, so
-        # Beta is B2 then B1.
-        expected = [["A1", "A2"], ["A3"], ["B2"], ["B1"], ["Unbranded"]]
-        check("one page per brand/program pair", pages_of(mine) == expected, pages_of(mine))
-        first = next(item for item in mine if item["item_name"].endswith("A3"))
-        check("a changed child layer emits its heading", [h["label"] for h in first["group_headers"]] == ["Alpha", "Fall"], first["group_headers"])
-
-        print("\n3. Untick New page on the second layer")
-        client.put("/api/admin/buy-book-layout", headers=headers, params=params, json={
-            "filter_fields": ["brand", "channel", "product_type"],
-            "page_break_layers": [{"field": "brand", "new_page": True}, {"field": "key_program", "new_page": False}],
-            "items": [],
-        })
-        book = render_book(client, headers, params)
-        mine = [item for item in book["items"] if item["item_name"] in items]
-        check("no extra break inside a brand", pages_of(mine) == [["A1", "A2", "A3"], ["B2", "B1"], ["Unbranded"]], pages_of(mine))
-        check("the unticked layer still sorts", [item["item_name"].replace(f"{MARK} ", "") for item in mine][:3] == ["A1", "A2", "A3"], [item["item_name"] for item in mine][:3])
-
-        print("\n4. Stack round-trips and legacy layouts still read")
-        saved = client.get("/api/admin/buy-book-layout", headers=headers, params=params).json()
-        check("PUT then GET returns the same stack", saved["page_break_layers"] == [{"field": "brand", "new_page": True}, {"field": "key_program", "new_page": False}], saved["page_break_layers"])
-        with connect() as conn:
-            execute(conn, "UPDATE buy_book_layouts SET page_break_layers_json = NULL, group_by = 'product_type' WHERE company_id = ?", (company_id,))
-        legacy = client.get("/api/admin/buy-book-layout", headers=headers, params=params).json()
-        check("old single facet loads as one layer", legacy["page_break_layers"] == [{"field": "product_type", "new_page": True}], legacy["page_break_layers"])
-
-        print("\n5. The manual per-item break no longer drives the Buy Book")
-        with connect() as conn:
-            execute(conn, "UPDATE survey_items SET buy_book_page_break_before = 1 WHERE id = ?", (item_ids[1],))
-            execute(conn, "UPDATE buy_book_layouts SET page_break_layers_json = ?, group_by = 'brand' WHERE company_id = ?", (json.dumps([{"field": "brand", "new_page": False}]), company_id))
-        book = render_book(client, headers, params)
-        mine = [item for item in book["items"] if item["item_name"] in items]
-        check("a stored manual flag does not break a page", len(pages_of(mine)) == 1, pages_of(mine))
-        # Saving the layout must not write the retired column back either.
-        with connect() as conn:
-            execute(conn, "UPDATE survey_items SET buy_book_page_break_before = 0 WHERE id = ?", (item_ids[1],))
-        client.put(
-            "/api/admin/buy-book-layout",
-            headers=headers,
-            params=params,
-            json={
-                "page_break_layers": [{"field": "brand", "new_page": False}],
-                "items": [{"id": item_ids[1], "in_buy_book": True, "page_break_before": True}],
-            },
+        print("\n2. The public book carries the print page's own defaults")
+        book = client.get(f"/api/public/{args.company}/survey-items", params={"surface": "buy-book"})
+        check("public book 200", book.status_code == 200, book.status_code)
+        body = book.json()
+        check(
+            "default stack: brand -> channel -> product type, no break",
+            body.get("page_break_layers") == DEFAULT_BUY_BOOK_LAYERS,
+            body.get("page_break_layers"),
         )
+        check("group_by names the first default layer", body.get("group_by") == "brand", body.get("group_by"))
+        check(
+            "default filters",
+            body.get("filter_fields") == list(DEFAULT_SURVEY_FILTER_FIELDS),
+            body.get("filter_fields"),
+        )
+        baseline = [item["id"] for item in body.get("items") or []]
+        baseline_order = [(item["id"], item.get("page_break_before")) for item in body.get("items") or []]
+        check("the book is not empty", len(baseline) > 0, len(baseline))
+
+        print("\n3. A stored layout row cannot change the book")
         with connect() as conn:
-            stored_flag = execute(
+            ensure_buy_book_layout(conn, company_id)
+            execute(
                 conn,
-                "SELECT buy_book_page_break_before FROM survey_items WHERE id = ?",
-                (item_ids[1],),
-            ).fetchone()
+                """
+                UPDATE buy_book_layouts
+                SET filter_fields_json = ?, group_by = ?, page_break_layers_json = ?,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE company_id = ?
+                """,
+                (
+                    json.dumps(["brand"]),
+                    "channel",
+                    json.dumps([{"field": "channel", "new_page": True}, {"field": "brand", "new_page": True}]),
+                    company_id,
+                ),
+            )
+        after = client.get(f"/api/public/{args.company}/survey-items", params={"surface": "buy-book"}).json()
         check(
-            "a layout save does not write the manual flag",
-            not int(stored_flag["buy_book_page_break_before"] or 0),
-            dict(stored_flag),
+            "the payload ignores the stored stack",
+            after.get("page_break_layers") == DEFAULT_BUY_BOOK_LAYERS,
+            after.get("page_break_layers"),
+        )
+        check(
+            "the payload ignores the stored filters",
+            after.get("filter_fields") == list(DEFAULT_SURVEY_FILTER_FIELDS),
+            after.get("filter_fields"),
+        )
+        check(
+            "the order and breaks are unchanged",
+            [(item["id"], item.get("page_break_before")) for item in after.get("items") or []] == baseline_order,
+            "order changed",
         )
 
-        print("\n6. Two spellings of one value are one group")
-        client.put("/api/admin/buy-book-layout", headers=headers, params=params, json={
-            "page_break_layers": [{"field": "brand", "new_page": True}, {"field": "key_program", "new_page": True}],
-        })
+        print("\n4. The default stack keeps catalog order and derives headings")
         with connect() as conn:
-            extra = []
-            for brand, program, name in [("ALPHA ", "Spring", "A4"), ("alpha", "Fall", "A5")]:
-                execute(conn,
-                    """
-                    INSERT INTO survey_items (
-                        company_id, item_name, brand, channel, key_program, product_type,
-                        item_description, uom, price, image_url, is_active, in_survey, in_buy_book,
-                        survey_sort_order, buy_book_sort_order, sort_order
-                    ) VALUES (?, ?, ?, 'On Premise', ?, 'Print', '', '', '', '', ?, ?, ?, ?, ?, ?)
-                    """,
-                    (company_id, f"{MARK} {name}", brand, program, True, 1, 1, 90, 90, 90))
-                row = execute(
-                    conn,
-                    "SELECT id FROM survey_items WHERE company_id = ? AND item_name = ?",
-                    (company_id, f"{MARK} {name}"),
-                ).fetchone()
-                extra.append(int(row["id"]))
-        book = render_book(client, headers, params)
-        mine = [item for item in book["items"] if item["item_name"] in items or item["item_name"].endswith(("A4", "A5"))]
-        pages = pages_of(mine)
-        spring_page = next((page for page in pages if "A1" in page), [])
-        fall_page = next((page for page in pages if "A3" in page), [])
-        check("a case/spacing variant adds no page", sorted(spring_page) == ["A1", "A2", "A4"] and sorted(fall_page) == ["A3", "A5"], pages)
-        labels = {item["group_label"] for item in mine}
-        check("the group keeps the first spelling", labels == {"Alpha", "Beta", "Ungrouped"}, labels)
-        with connect() as conn:
-            for item_id in extra:
-                execute(conn, "DELETE FROM survey_items WHERE id = ?", (item_id,))
-
-        print("\n7. A repeated facet and a fifth layer are refused")
-        repeated = client.put("/api/admin/buy-book-layout", headers=headers, params=params, json={
-            "page_break_layers": [{"field": "brand", "new_page": True}, {"field": "brand", "new_page": False}],
-        })
-        check("a repeated facet is a 400 naming the owner", repeated.status_code == 400 and "layer 1" in repeated.text, repeated.text[:120])
-        too_many = client.put("/api/admin/buy-book-layout", headers=headers, params=params, json={
-            "page_break_layers": [
-                {"field": "brand", "new_page": True}, {"field": "channel", "new_page": True},
-                {"field": "key_program", "new_page": True}, {"field": "product_type", "new_page": True},
-                {"field": "brand", "new_page": True},
-            ],
-        })
-        check("a fifth layer is a 400", too_many.status_code == 400, too_many.text[:120])
-
-        print("\n8. A layout saved with no grouping stays ungrouped")
-        with connect() as conn:
-            execute(conn, "UPDATE buy_book_layouts SET page_break_layers_json = NULL, group_by = 'none' WHERE company_id = ?", (company_id,))
-        ungrouped = client.get("/api/admin/buy-book-layout", headers=headers, params=params).json()
-        check("no grouping loads as an empty stack", ungrouped["page_break_layers"] == [], ungrouped["page_break_layers"])
-        init_db()
-        book = render_book(client, headers, params)
+            rows = [row for row in execute(
+                conn,
+                "SELECT * FROM survey_items WHERE company_id = ? AND item_name LIKE ?",
+                (company_id, f"{MARK}%"),
+            ).fetchall()]
+            mine = apply_buy_book_layers(
+                [survey_item_to_public(row, surface="buy-book") for row in rows],
+                DEFAULT_BUY_BOOK_LAYERS,
+            )
         check(
-            "an ungrouped book starts no pages",
-            bool(book["items"]) and not any(i["page_break_before"] for i in book["items"]) and not any(i["group_headers"] for i in book["items"]),
-            [(i["item_name"], i["page_break_before"]) for i in book["items"] if i["page_break_before"]],
+            "brand, then channel, then type; blanks last inside their parent",
+            names_of(mine) == ["A1", "A2", "A3", "B1", "B2", "Unbranded"],
+            names_of(mine),
         )
-        print("\n9. Two migrations keep the stored stack")
+        check("the default stack starts no page", not any(item["page_break_before"] for item in mine), "")
+        check(
+            "the first item names its whole path",
+            [header["level"] for header in mine[0]["group_headers"]] == [0, 1, 2],
+            mine[0]["group_headers"],
+        )
+        check(
+            "an unchanged child emits no heading",
+            mine[1]["group_headers"] == [],
+            mine[1]["group_headers"],
+        )
+
+        print("\n5. The admin catalog list still serves the items operations needs")
+        catalog = client.get("/api/admin/catalog/items", headers=headers, params={"company_id": company_id})
+        check("catalog list 200", catalog.status_code == 200, catalog.status_code)
+        listed = {item["id"] for item in catalog.json().get("items") or []}
+        check("the list holds the test rows", set(item_ids).issubset(listed), len(listed))
+        row = next((item for item in catalog.json()["items"] if item["id"] == item_ids[0]), {})
+        check(
+            "each row carries its NetSuite facts",
+            "netsuite_synced" in row and "needs_name" in row,
+            sorted(row)[:6],
+        )
+
+        print("\n6. The PDF's default book is the active catalog, not stored ticks")
         with connect() as conn:
-            execute(conn, "UPDATE buy_book_layouts SET page_break_layers_json = ? WHERE company_id = ?",
-                    (json.dumps([{"field": "brand", "new_page": True}, {"field": "channel", "new_page": False}]), company_id))
-        init_db()
-        init_db()
-        kept = client.get("/api/admin/buy-book-layout", headers=headers, params=params).json()
-        check("existing stack survives migrations", kept["page_break_layers"] == [{"field": "brand", "new_page": True}, {"field": "channel", "new_page": False}], kept["page_break_layers"])
+            execute(conn, "UPDATE survey_items SET in_buy_book = 0 WHERE id = ?", (item_ids[0],))
+            pdf_rows = buy_book_pdf_rows(conn, company_id, None)
+        pdf_ids = {int(pdf_row["id"]) for pdf_row in pdf_rows}
+        check("an unticked item still prints", item_ids[0] in pdf_ids, len(pdf_ids))
+        check("every test row prints", set(item_ids).issubset(pdf_ids), len(pdf_ids))
+
     finally:
         if not args.keep:
             with connect() as conn:
-                for item_id in item_ids:
-                    execute(conn, "DELETE FROM survey_items WHERE id = ?", (item_id,))
-                if original_layout is None:
-                    execute(conn, "DELETE FROM buy_book_layouts WHERE company_id = ?", (company_id,))
-                else:
+                execute(conn, "DELETE FROM survey_items WHERE item_name LIKE ?", (f"{MARK}%",))
+                if original_layout is not None:
                     execute(
                         conn,
-                        "UPDATE buy_book_layouts SET filter_fields_json = ?, group_by = ?, page_break_layers_json = ? WHERE company_id = ?",
-                        (original_layout["filter_fields_json"], original_layout["group_by"], original_layout["page_break_layers_json"], company_id),
+                        """
+                        UPDATE buy_book_layouts
+                        SET filter_fields_json = ?, group_by = ?, page_break_layers_json = ?,
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE company_id = ?
+                        """,
+                        (
+                            original_layout["filter_fields_json"],
+                            original_layout["group_by"],
+                            original_layout["page_break_layers_json"],
+                            company_id,
+                        ),
                     )
-            print("\n(test rows and the saved layout restored)")
 
     print("\n" + ("ALL CHECKS PASSED" if not FAILURES else f"FAILED ({len(FAILURES)}): " + "; ".join(FAILURES)))
-    sys.exit(0 if not FAILURES else 1)
+    if FAILURES:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

@@ -17,8 +17,8 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Response, status
 from buy_book_pdf import buy_book_filename, expected_page_count, render_buy_book_pdf
 from buy_book_periods import period_by_id
 from database import (
+    DEFAULT_BUY_BOOK_LAYERS,
     apply_buy_book_layers,
-    buy_book_page_break_layers,
     buy_book_pdf_rows,
     connect,
     execute,
@@ -31,10 +31,40 @@ from database import (
     survey_item_to_public,
     write_audit_log,
 )
-from models import BuyBookPdfRequest
+from models import BuyBookLayer, BuyBookPdfRequest
 from routes.auth import require_admin
 
 router = APIRouter(prefix="/api/admin", tags=["buy-book"])
+
+
+MAX_PAGE_BREAK_LAYERS = 4
+
+
+def _requested_layers(request: BuyBookPdfRequest) -> list[dict[str, Any]]:
+    """The stack the request named, or the print page's own defaults.
+
+    A repeat is refused rather than silently dropped: dropping it would change
+    the book without telling the caller. An empty list is a real choice - one
+    page, no headings - so it is kept.
+    """
+    if request.page_break_layers is None:
+        return DEFAULT_BUY_BOOK_LAYERS
+    if len(request.page_break_layers) > MAX_PAGE_BREAK_LAYERS:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"A Buy Book has at most {MAX_PAGE_BREAK_LAYERS} layers.",
+        )
+    layers: list[dict[str, Any]] = []
+    owner: dict[str, int] = {}
+    for position, layer in enumerate(request.page_break_layers, start=1):
+        if layer.field in owner:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                f"{layer.field} is already used in layer {owner[layer.field]}; a facet can only be used once.",
+            )
+        owner[layer.field] = position
+        layers.append({"field": layer.field, "new_page": bool(layer.new_page)})
+    return layers
 
 
 def _export_period_cover(conn: Any, company_id: int, export_period: dict) -> dict:
@@ -68,8 +98,9 @@ def create_buy_book_pdf(
 ) -> Response:
     """Render the Buy Book as a PDF for the current admin.
 
-    No selection means the whole Buy Book (``in_buy_book``), because the admin
-    layout GET returns every active item and the filter belongs here.
+    No selection means the whole active catalog for the company: the retired
+    admin layout's per-item ticks are no longer read, and a period book is
+    named by ``buy_in_period``.
     """
     request = payload or BuyBookPdfRequest()
     company_id = resolve_scoped_company_id(user, request.company_id)
@@ -133,8 +164,10 @@ def create_buy_book_pdf(
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "Nothing selected")
 
         # Filter first, then run the derived pass on what is left: the book's
-        # order and breaks are the selection's, never the layout's unfiltered ones.
-        layers = buy_book_page_break_layers(conn, company_id)
+        # order and breaks are the stack this request names, or the print
+        # page's defaults - never a saved admin layout, so the download cannot
+        # diverge from the page a reader sees.
+        layers = _requested_layers(request)
         items = [survey_item_to_public(row, surface="buy-book") for row in rows]
         book_items = apply_buy_book_layers(items, layers)
         cover = resolve_buy_book_cover(company, period, user, admin_clock)
