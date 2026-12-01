@@ -1,7 +1,7 @@
 import { DEFAULT_COMPANY_SLUG, NOT_ON_TRACK_STATUSES } from './constants'
 import type { SheetKey, TrackerItem, ViewerStatus } from './types'
 
-export type PublicCompanyPage = 'viewer' | 'survey' | 'book' | 'buy-book'
+export type PublicCompanyPage = 'viewer' | 'survey' | 'buy-book'
 export type PublicPagePath = '/viewer' | '/viewer/kanban' | '/survey' | '/buy-book'
 
 export type PublicRoute = {
@@ -9,26 +9,13 @@ export type PublicRoute = {
   page: PublicCompanyPage | null
   isKanban: boolean
   usesCompanyPrefix: boolean
-  /** Only for page === 'book': the token in /book/<token>. */
-  bookToken?: string
 }
 
 export function parsePublicRoute(pathname: string): PublicRoute {
   const [first = '', second = '', third = ''] = pathname.split('/').filter(Boolean)
 
-  if (first === 'book') {
-    return {
-      companySlug: DEFAULT_COMPANY_SLUG,
-      page: 'book',
-      isKanban: false,
-      usesCompanyPrefix: false,
-      bookToken: second,
-    }
-  }
-
   // The buy book's legacy paths: /buy-book and /phillips/buy-book, plus the
-  // no-hyphen spelling /buybook that a customer site may have embedded. /book/
-  // <token> above is the separate token page and is checked first.
+  // no-hyphen spelling /buybook that a customer site may have embedded.
   const buyBookFirst = first === 'buy-book' || first === 'buybook'
   if (buyBookFirst) {
     // /buybook/<company-slug> was asked for by hand; treat its tail as the

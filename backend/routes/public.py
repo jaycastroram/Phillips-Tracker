@@ -19,7 +19,6 @@ from database import (
     DEFAULT_SURVEY_FILTER_FIELDS,
     apply_buy_book_layers,
     buy_book_period_facets,
-    company_by_public_book_token,
     company_to_public,
     connect,
     ensure_default_company,
@@ -395,29 +394,18 @@ def _survey_items_response(company: Any, q: str, surface: str, token: str = "",
 
 
 # ---------------------------------------------------------------------------
-# Public Buy Book (read-only, one token per company)
+# Public Buy Book (read-only, one period of one storefront)
 # ---------------------------------------------------------------------------
 
-def _buy_book_company_by_token(token: str) -> Any:
-    with connect() as conn:
-        company = company_by_public_book_token(conn, token)
-    if company is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Book not found")
-    return company
-
-
 @router.get("/buy-book/periods")
-def list_public_buy_book_periods(company: str = "", token: str = "") -> dict:
+def list_public_buy_book_periods(company: str = "") -> dict:
     """The buy-in periods of one storefront, newest first.
 
-    Scope comes from the book token when one is given (a credential always
-    wins), else the company slug, else the default company. Each period
+    Scope comes from the company slug, else the default company. Each period
     carries its id, name, dates and the number of items the export places in
     it, so a page can show the drop-down without loading a book.
     """
-    scoped = _buy_book_company_by_token(token) if token.strip() else (
-        _get_company(company) if company.strip() else _default_company()
-    )
+    scoped = _get_company(company) if company.strip() else _default_company()
     company_name, company_slug = _buy_book_scope(scoped)
     with connect() as conn:
         known = catalog_item_ids(conn, int(scoped["id"]))
@@ -428,12 +416,6 @@ def list_public_buy_book_periods(company: str = "", token: str = "") -> dict:
         "selected_period_id": default_period_id(periods),
         "no_period_data": not periods,
     }
-
-
-@router.get("/book/{token}")
-def get_public_buy_book(token: str, period: str = "") -> dict:
-    company = _buy_book_company_by_token(token)
-    return _buy_book_period_payload(company, period)
 
 
 @router.get("/survey-items")

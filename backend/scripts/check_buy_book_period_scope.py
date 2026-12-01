@@ -11,7 +11,7 @@ DATABASE_URL).
 
 1. ``/api/public/buy-book/periods`` lists only this storefront's periods,
    newest first, with dates and item counts
-2. the token book opens on the newest period that has items and returns only
+2. the storefront book opens on the newest period that has items and returns only
    that period's members
 3. ``?period=`` switches the items; a foreign or unknown period is a 404
 4. the static slug route (``/phillips/buybook``'s API) applies the same scope
@@ -90,6 +90,12 @@ CATALOG = [
     # In the catalog, in no period: it must never appear in any period's book.
     ("SCOPE-IT-6", "Catalog Only", "Unlisted", "Online", "Novelty"),
 ]
+
+
+# The book page reads the storefront's own payload: one period of one
+# company, no token.
+BOOK_PATH = f"/api/public/{DEFAULT_COMPANY_SLUG}/survey-items"
+BOOK_PARAMS = {"surface": "buy-book"}
 
 
 def check(label: str, passed: bool, detail: str = "") -> bool:
@@ -222,7 +228,6 @@ def main() -> int:
         if company is None:
             raise SystemExit(f"No '{DEFAULT_COMPANY_SLUG}' company in this database; run init_db first.")
         company_id = int(company["id"])
-        original_token = str(company["public_book_token"] or "")
         # Idempotent: drop leftovers from an interrupted run before seeding.
         netsuite_ids = [netsuite_id for netsuite_id, *_rest in CATALOG]
         placeholders = ", ".join("?" for _ in netsuite_ids)
@@ -237,7 +242,6 @@ def main() -> int:
             (company_id, True),
         ).fetchone()["n"])
 
-    test_token = "check-buy-book-period-scope-token"
     created_item_ids: list[int] = []
     previous_exports = os.environ.get("SMARTBUY_EXPORTS_DIR")
     exports_dir = Path(tempfile.mkdtemp(prefix="sb-scope-exports-"))
@@ -250,11 +254,6 @@ def main() -> int:
         os.environ["SMARTBUY_EXPORTS_DIR"] = str(exports_dir)
 
         with connect() as conn:
-            execute(
-                conn,
-                "UPDATE companies SET public_book_token = ? WHERE id = ?",
-                (test_token, company_id),
-            )
             for netsuite_id, name, brand, channel, product_type in CATALOG:
                 execute(
                     conn,
@@ -315,12 +314,11 @@ def main() -> int:
         check("?company= scopes the same list", by_slug.status_code == 200
               and [p.get("id") for p in by_slug.json().get("periods", [])] == listed,
               str(by_slug.status_code))
-        by_token = client.get("/api/public/buy-book/periods", params={"token": test_token})
-        check("?token= scopes to that book's storefront", by_token.status_code == 200
-              and [p.get("id") for p in by_token.json().get("periods", [])] == listed,
-              str(by_token.status_code))
-        check("an unknown token -> 404",
-              client.get("/api/public/buy-book/periods", params={"token": "no-such-token"}).status_code == 404)
+        other_store = client.get("/api/public/buy-book/periods", params={"company": "demo-spirits"})
+        other_ids = [p.get("id") for p in other_store.json().get("periods", [])] if other_store.status_code == 200 else []
+        check("another storefront's period list never shows this one's periods",
+              other_store.status_code == 200 and not (set(other_ids) & set(listed)),
+              f"{other_store.status_code} {other_ids}")
         # The scope filter itself: the same export rows read as the other company.
         other = list_periods("Demo Spirits", "demo-spirits")
         check("the other storefront reads only its own period",
@@ -328,9 +326,9 @@ def main() -> int:
               str([period.get("id") for period in other]))
 
         # ------------------------------------------------------------------
-        print("\n2. The token book opens on the newest period with items")
-        book = client.get(f"/api/public/book/{test_token}")
-        check("token book -> 200", book.status_code == 200, f"HTTP {book.status_code}")
+        print("\n2. The storefront book opens on the newest period with items")
+        book = client.get(BOOK_PATH, params=BOOK_PARAMS)
+        check("book -> 200", book.status_code == 200, f"HTTP {book.status_code}")
         book_body = book.json()
         check("it opens on the newest period that has items",
               (book_body.get("period") or {}).get("id") == "P-SUM26",
@@ -347,15 +345,15 @@ def main() -> int:
 
         # ------------------------------------------------------------------
         print("\n3. ?period= switches the items; a foreign or unknown period is refused")
-        spring = client.get(f"/api/public/book/{test_token}", params={"period": "P-SPR26"}).json()
+        spring = client.get(BOOK_PATH, params={**BOOK_PARAMS, "period": "P-SPR26"}).json()
         check("spring shows exactly its two items", row_ids(spring) == expected["P-SPR26"],
               f"{item_names(spring)}")
-        summer = client.get(f"/api/public/book/{test_token}", params={"period": "P-SUM26"}).json()
+        summer = client.get(BOOK_PATH, params={**BOOK_PARAMS, "period": "P-SUM26"}).json()
         check("back to summer shows exactly its two items", row_ids(summer) == expected["P-SUM26"],
               f"{item_names(summer)}")
-        foreign = client.get(f"/api/public/book/{test_token}", params={"period": "OTHER-1"})
+        foreign = client.get(BOOK_PATH, params={**BOOK_PARAMS, "period": "OTHER-1"})
         check("another storefront's period -> 404", foreign.status_code == 404, f"HTTP {foreign.status_code}")
-        unknown = client.get(f"/api/public/book/{test_token}", params={"period": "NO-SUCH-PERIOD"})
+        unknown = client.get(BOOK_PATH, params={**BOOK_PARAMS, "period": "NO-SUCH-PERIOD"})
         check("an unknown period -> 404", unknown.status_code == 404, f"HTTP {unknown.status_code}")
 
         # ------------------------------------------------------------------
@@ -414,7 +412,7 @@ def main() -> int:
 
         # ------------------------------------------------------------------
         print("\n6. A period with no members is empty, never the catalog")
-        empty_period = client.get(f"/api/public/book/{test_token}", params={"period": "P-EMPTY"}).json()
+        empty_period = client.get(BOOK_PATH, params={**BOOK_PARAMS, "period": "P-EMPTY"}).json()
         check("the empty period is the one selected",
               (empty_period.get("period") or {}).get("id") == "P-EMPTY", str(empty_period.get("period")))
         check("it has no items", empty_period.get("items") == [], f"{len(empty_period.get('items', []))} rows")
@@ -428,12 +426,12 @@ def main() -> int:
 
         print("\n6b. No period data at all is empty, never the catalog")
         os.environ["SMARTBUY_EXPORTS_DIR"] = str(empty_dir)
-        no_data = client.get(f"/api/public/book/{test_token}").json()
-        check("token book has no items", no_data.get("items") == [], f"{len(no_data.get('items', []))} rows")
-        check("token book says there is no period data",
+        no_data = client.get(BOOK_PATH, params=BOOK_PARAMS).json()
+        check("empty window: the book has no items", no_data.get("items") == [], f"{len(no_data.get('items', []))} rows")
+        check("empty window: the book says there is no period data",
               no_data.get("no_period_data") is True and "no buy-in periods" in str(no_data.get("message", "")).lower(),
               str(no_data.get("message")))
-        check("token book has no period list", no_data.get("periods") == [], str(no_data.get("periods")))
+        check("empty window: the book has no period list", no_data.get("periods") == [], str(no_data.get("periods")))
         no_data_slug = client.get(
             f"/api/public/{DEFAULT_COMPANY_SLUG}/survey-items", params={"surface": "buy-book"}
         ).json()
@@ -448,7 +446,7 @@ def main() -> int:
         # ------------------------------------------------------------------
         print("\n7. The PDF prints a period's items, matching the page")
         os.environ["SMARTBUY_EXPORTS_DIR"] = str(exports_dir)
-        page = client.get(f"/api/public/book/{test_token}", params={"period": "P-SPR26"}).json()
+        page = client.get(BOOK_PATH, params={**BOOK_PARAMS, "period": "P-SPR26"}).json()
         pdf = client.post(
             "/api/admin/buy-book/pdf",
             headers=headers,
@@ -526,7 +524,7 @@ def main() -> int:
             by_internal_id = {str(row["netsuite_item_id"]): int(row["id"]) for row in seeded}
 
         expected_sku = {by_number[number] for _internal_id, number, _name in SKU_CATALOG}
-        sku_book = client.get(f"/api/public/book/{test_token}", params={"period": SKU_PERIOD[0]})
+        sku_book = client.get(BOOK_PATH, params={**BOOK_PARAMS, "period": SKU_PERIOD[0]})
         check("the SKU period's book -> 200", sku_book.status_code == 200, f"HTTP {sku_book.status_code}")
         sku_body = sku_book.json() if sku_book.status_code == 200 else {}
         check("the period is the one asked for",
@@ -581,7 +579,7 @@ def main() -> int:
               by_number["9900_1062-ALT"] in row_ids(sku_body)
               and by_number["9900_1063-ALT"] in row_ids(sku_body),
               f"{by_number['9900_1062-ALT']} {by_number['9900_1063-ALT']}")
-        ghosts = client.get(f"/api/public/book/{test_token}", params={"period": GHOST_PERIOD[0]})
+        ghosts = client.get(BOOK_PATH, params={**BOOK_PARAMS, "period": GHOST_PERIOD[0]})
         check("a period of unmatched export rows prints nothing and does not fail",
               ghosts.status_code == 200 and ghosts.json().get("items") == []
               and "no items" in str(ghosts.json().get("message", "")).lower(),
@@ -594,7 +592,7 @@ def main() -> int:
               sku_period.get("item_count") == SKU_COUNT, str(sku_period))
         check("the period keeps its hyphenated name as NetSuite writes it",
               sku_period.get("name") == SKU_PERIOD[1], str(sku_period.get("name")))
-        int_book = client.get(f"/api/public/book/{test_token}", params={"period": INT_PERIOD[0]})
+        int_book = client.get(BOOK_PATH, params={**BOOK_PARAMS, "period": INT_PERIOD[0]})
         check("an export naming an internal id resolves the same row",
               int_book.status_code == 200
               and row_ids(int_book.json()) == {by_internal_id["SKUINT-1001"]},
@@ -661,11 +659,6 @@ def main() -> int:
             with connect() as conn:
                 for item_id in [*created_item_ids, *sku_item_ids]:
                     execute(conn, "DELETE FROM survey_items WHERE id = ?", (item_id,))
-                execute(
-                    conn,
-                    "UPDATE companies SET public_book_token = ? WHERE id = ?",
-                    (original_token or None, company_id),
-                )
             print(f"\nCleaned up {len(created_item_ids) + len(sku_item_ids)} catalog rows.")
 
     if FAILURES:

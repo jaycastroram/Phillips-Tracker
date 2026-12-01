@@ -143,12 +143,12 @@ Period membership comes from the NetSuite export datasets under `data/exports/`
 folder), read by `backend/buy_book_periods.py`. There are no period tables yet, so
 swapping to tables later is a change to that one module.
 
-- `GET /api/public/buy-book/periods?company=<slug>` (or `?token=<book token>`)
-  lists that storefront's periods, newest first, each with its id, name, dates and
-  item count. A period with no members is listed but never opens a link by default.
-- `GET /api/public/book/<token>?period=<id>` and the static link's
-  `/api/public/<slug>/survey-items?surface=buy-book&period=<id>` both return one
-  period's items. With no `period`, the newest period that has items is used; a
+- `GET /api/public/buy-book/periods?company=<slug>` lists that storefront's
+  periods, newest first, each with its id, name, dates and item count. A period
+  with no members is listed but never opens a link by default.
+- `GET /api/public/<slug>/survey-items?surface=buy-book&period=<id>` returns one
+  period's items. A legacy `/book/<token>` link redirects to that storefront's
+  `/<slug>/buybook` page; an unknown token is a 404. With no `period`, the newest period that has items is used; a
   period id from another storefront, or an unknown one, is a 404. No period data
   is an empty book that says so — never the catalog.
 - `brand`, `channel` and `product_type` in the payload (`facets`) are computed from

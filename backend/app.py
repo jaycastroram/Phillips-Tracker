@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import os
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from config import CORS_ORIGINS, FRONTEND_DIST
-from database import get_sheet_config, resolve_optional_company_scope
+from database import company_by_public_book_token, connect, get_sheet_config, resolve_optional_company_scope
 from init_db import init_db
 from routes.auth import get_current_user
 from routes import auth, items, admin, buy_book_pdf, public, uploads, zoho_analytics
@@ -61,6 +61,25 @@ def get_sheets(company_id: int | None = None, user=Depends(get_current_user)) ->
     if scoped is None:
         return {"sheets": get_sheet_config(all_companies=True)}
     return {"sheets": get_sheet_config(scoped)}
+
+
+# ---------------------------------------------------------------------------
+# Retired public Buy Book link
+# ---------------------------------------------------------------------------
+
+@app.get("/book/{token}", include_in_schema=False)
+def redirect_retired_book_link(token: str):
+    """A /book/<token> link now opens the storefront's own book page.
+
+    The token page is gone; storefronts that still embed the old link land on
+    the same period's book instead of a 404, and an unknown token stays a
+    plain 404.
+    """
+    with connect() as conn:
+        company = company_by_public_book_token(conn, token)
+    if company is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Book not found")
+    return RedirectResponse(url=f"/{company['slug']}/buybook", status_code=302)
 
 
 # ---------------------------------------------------------------------------
