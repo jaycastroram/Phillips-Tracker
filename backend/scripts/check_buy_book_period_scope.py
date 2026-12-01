@@ -152,6 +152,8 @@ INFINIUM_SLUG = "check-infinium"
 INFINIUM_EXPORT_NAME = "Infinium Spirits"
 INFINIUM_PERIOD = "2026-Infinium Buy H127 (Q1Q2) Program (10/26-10/30)"
 # Three ids this period alone names, so its count is exactly the catalog rows.
+# Counts are item-level: a buy-in row names one item, and a size item is its
+# own item, the way the Phillips period's seven tee sizes each are.
 INFINIUM_IDS = ("3200_73282", "3200_70097", "3200_66076")
 
 
@@ -674,13 +676,13 @@ def main() -> int:
         scopes = [
             # company name, slug, {period name: member count}
             (SHIPPED_INFINIUM[0], SHIPPED_INFINIUM[1],
-             {"2026-Infinium Buy H127 (Q1Q2) Program (10/26-10/30)": 78,
+             {"2026-Infinium Buy H127 (Q1Q2) Program (10/26-10/30)": 82,
               "2026-Infinium Buy H127 Evergreen (8/31-9/28)": 85,
               "2026-Infinium Buy H127 (Orig Buy-Save for testing)": 85}),
             (SHIPPED_FXM[0], SHIPPED_FXM[1],
-             {"2026-FXM Buy T227 (10/19-10/30)": 30}),
+             {"2026-FXM Buy T227 (10/19-10/30)": 48}),
             (SHIPPED_G2G[0], SHIPPED_G2G[1],
-             {"2026-G2G Buy 2027 Apparel (12/7-12/18)": 32}),
+             {"2026-G2G Buy 2027 Apparel (12/7-12/18)": 192}),
         ]
         seen_periods = {period["id"] for period in shipped}
         for company_name, company_slug, expected_counts in scopes:
