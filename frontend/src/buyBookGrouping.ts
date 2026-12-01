@@ -262,3 +262,110 @@ export function paginate(rows: BookRow[], breakField: PageBreakField): BookRow[]
   if (current.length > 0) pages.push(current)
   return pages
 }
+
+/* ---------------------------------------------------------------------------
+   The print sheet's geometry.
+
+   The sheet is landscape Letter inside 10mm margins, so the content box is
+   259 x 196 mm - 979 x 740.8 px at 96 dpi. That is much shorter than the
+   portrait sheet the tiles were tuned for, and a brand page also carries a
+   heading line for every brand/channel/type change, so a brand with many
+   sub-groups cannot keep its tiles at the portrait height and still fit one
+   sheet. `printPages` therefore lays the tiles out against the sheet itself:
+   a page ends where the next line would overrun it, and the rest of a group
+   continues on a fresh sheet under a repeated heading.
+
+   These numbers are the print CSS's own numbers - six columns, 142px tile
+   rows, 22/15/14px heading rows, a 5px gap - so the packing matches the grid
+   the browser paints. A mismatch shows up as a tile sliced by the page edge,
+   which is checked by printing.
+   --------------------------------------------------------------------------- */
+export const PRINT_COLUMNS = 6
+const PRINT_TILE_ROW = 142
+const PRINT_HEAD_ROW: Record<number, number> = { 0: 22, 1: 15, 2: 14 }
+const PRINT_ROW_GAP = 5
+const PRINT_SHEET_HEIGHT = 736
+
+/** One printed sheet: the rows it holds, and whether it continues a group. */
+export type PrintPage = { rows: BookRow[]; continued: boolean }
+
+type PrintLine = { height: number; rowIndexes: number[] }
+
+/** Lay one group out as grid lines: a heading takes a line of its own. */
+function printLines(group: BookRow[]): PrintLine[] {
+  const lines: PrintLine[] = []
+  let tiles: PrintLine | null = null
+  const closeTiles = () => {
+    if (tiles) {
+      lines.push(tiles)
+      tiles = null
+    }
+  }
+  group.forEach((row, index) => {
+    if (row.headers.length > 0) {
+      closeTiles()
+      row.headers.forEach((header) => {
+        lines.push({ height: PRINT_HEAD_ROW[header.level] ?? PRINT_HEAD_ROW[2], rowIndexes: [] })
+      })
+    }
+    if (!tiles || tiles.rowIndexes.length === PRINT_COLUMNS) {
+      closeTiles()
+      tiles = { height: PRINT_TILE_ROW, rowIndexes: [] }
+    }
+    tiles.rowIndexes.push(index)
+  })
+  closeTiles()
+  return lines
+}
+
+function lineBlockHeight(lines: PrintLine[]) {
+  const painted = lines.reduce((total, line) => total + line.height, 0)
+  return painted + Math.max(lines.length - 1, 0) * PRINT_ROW_GAP
+}
+
+/** Split a group's lines into sheets, never leaving a heading at a sheet foot. */
+function printSheets(group: BookRow[]): BookRow[][] {
+  const lines = printLines(group)
+  const sheets: PrintLine[][] = []
+  let sheet: PrintLine[] = []
+  for (const line of lines) {
+    if (sheet.length > 0 && lineBlockHeight([...sheet, line]) > PRINT_SHEET_HEIGHT) {
+      const carry: PrintLine[] = []
+      while (sheet.length > 0 && sheet[sheet.length - 1].rowIndexes.length === 0) {
+        carry.unshift(sheet.pop() as PrintLine)
+      }
+      sheets.push(sheet)
+      sheet = carry
+    }
+    sheet.push(line)
+  }
+  if (sheet.length > 0) sheets.push(sheet)
+  return sheets.map((sheetLines) => {
+    const first = sheetLines.find((line) => line.rowIndexes.length > 0)
+    const last = [...sheetLines].reverse().find((line) => line.rowIndexes.length > 0)
+    if (!first || !last) return group
+    return group.slice(first.rowIndexes[0], (last.rowIndexes.at(-1) as number) + 1)
+  })
+}
+
+/**
+ * The pages a printed book is made of: the group breaks the reader chose, and
+ * a group too tall for one sheet continued on the next under its own heading.
+ */
+export function printPages(rows: BookRow[], breakField: PageBreakField): PrintPage[] {
+  const pages: PrintPage[] = []
+  for (const group of paginate(rows, breakField)) {
+    printSheets(group).forEach((sheetRows, index) => {
+      const head = sheetRows[0]
+      const path = head.path.map((header) =>
+        index > 0 && header.level === 0 ? { ...header, label: `${header.label} (continued)` } : header,
+      )
+      const rest = sheetRows.slice(1)
+      pages.push({
+        rows: [{ ...head, headers: path }, ...rest],
+        continued: index > 0,
+      })
+    })
+  }
+  return pages
+}

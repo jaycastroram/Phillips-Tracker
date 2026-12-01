@@ -8,6 +8,7 @@ import {
   facetOptions,
   matchesSearch,
   paginate,
+  printPages as buildPrintPages,
   type BookFacetField,
   type BookFilters,
   type BookHeader,
@@ -266,15 +267,15 @@ export function BuyBookReviewPage({
    * the same `buildBook` + `paginate` the screen uses. The Print button narrows
    * it to the ticked items; Ctrl+P prints everything the filters show.
    */
-  const printPages = useMemo(() => {
+  const printSheets = useMemo(() => {
     const source =
       printItemIds === null
         ? filteredItems
         : surveyItems.filter((item) => printItemIds.includes(item.id))
-    return paginate(buildBook(surveyItems, source, stack, breakField), breakField)
+    return buildPrintPages(buildBook(surveyItems, source, stack, breakField), breakField)
   }, [printItemIds, surveyItems, filteredItems, stack, breakField])
 
-  const printCount = printPages.reduce((total, pageRows) => total + pageRows.length, 0)
+  const printCount = printSheets.reduce((total, sheet) => total + sheet.rows.length, 0)
 
   useEffect(() => {
     // The sheet exists only for the length of one print; a stale copy would
@@ -617,9 +618,12 @@ export function BuyBookReviewPage({
             item{printCount === 1 ? '' : 's'}
           </p>
         </section>
-        {printPages.map((pageRows, pageIndex) => (
-          <section className="bb-print-page" key={`print-${pageIndex}`}>
-            {pageRows.map((row) => (
+        {printSheets.map((sheet, pageIndex) => (
+          <section
+            className="bb-print-page"
+            key={`print-${sheet.rows[0]?.item.id ?? pageIndex}-${pageIndex}`}
+          >
+            {sheet.rows.map((row) => (
               <Fragment key={`print-${row.item.id}`}>
                 {row.headers.map((header) => (
                   <div className={`bb-print-head bb-print-head--${header.level}`} key={`${row.item.id}-${header.field}`}>

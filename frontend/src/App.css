@@ -5137,6 +5137,13 @@ img.survey-question-image {
    starts on a fresh sheet (`.bb-print-page + .bb-print-page`) and the sheet is
    sized to hold the densest brand in the book, which is what keeps a brand from
    being split across two sheets.
+
+   The sheet is landscape, and `size: landscape` (not `size: Letter landscape`)
+   leaves the paper choice to the reader's printer dialog while still asking
+   for the short edge as the top. The re-fit is for the wider, shorter content
+   box: 259 x 196 mm inside 10mm margins, so six columns of 156 x 142 px tiles
+   with a 70 px image (four rows) instead of the portrait sheet's five columns
+   of 141 x 126 px tiles with a 54 px image (seven rows).
    --------------------------------------------------------------------------- */
 .bb-print-book {
   display: none;
@@ -5144,6 +5151,7 @@ img.survey-question-image {
 
 @media print {
   @page {
+    size: landscape;
     margin: 10mm;
   }
 
@@ -5184,11 +5192,11 @@ img.survey-question-image {
     color: #666;
   }
 
-  /* The page is the grid: five equal columns, so a full brand page fits one
+  /* The page is the grid: six equal columns, so a full brand page fits one
      sheet whatever the brand's item count. */
   .bb-print-page {
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(6, minmax(0, 1fr));
     gap: 5px 8px;
     align-content: start;
   }
@@ -5198,24 +5206,32 @@ img.survey-question-image {
     page-break-before: always;
   }
 
+  /* Fixed heading heights: the page-fitting arithmetic in buyBookGrouping.ts
+     packs lines against these three numbers, so they must not drift with the
+     font. */
   .bb-print-head {
     grid-column: 1 / -1;
     break-after: avoid;
     page-break-after: avoid;
-    margin: 1px 0 0;
+    height: 22px;
+    line-height: 22px;
+    margin: 0;
     font-weight: 700;
   }
 
   .bb-print-head--0 {
-    margin-top: 2px;
     font-size: 17px;
   }
 
   .bb-print-head--1 {
+    height: 15px;
+    line-height: 15px;
     font-size: 12px;
   }
 
   .bb-print-head--2 {
+    height: 14px;
+    line-height: 14px;
     font-size: 10.5px;
     color: #444;
   }
@@ -5230,8 +5246,8 @@ img.survey-question-image {
 
   .bb-print-row {
     display: grid;
-    grid-template-rows: 54px auto;
-    height: 126px;
+    grid-template-rows: 70px auto;
+    height: 142px;
     padding: 4px;
     border: 1px solid #e5e5ea;
     border-radius: 6px;
@@ -5242,7 +5258,7 @@ img.survey-question-image {
 
   .bb-print-row .bb-item-image {
     width: 100%;
-    height: 54px;
+    height: 70px;
     min-height: 0;
     border-radius: 4px;
     background: #f6f6f8;
@@ -5250,7 +5266,7 @@ img.survey-question-image {
 
   .bb-print-row .bb-item-image img {
     max-width: 100%;
-    max-height: 54px;
+    max-height: 70px;
     object-fit: contain;
   }
 
