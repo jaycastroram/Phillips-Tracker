@@ -227,13 +227,15 @@ def main() -> None:
             sorted(row)[:6],
         )
 
-        print("\n6. The PDF's default book is the active catalog, not stored ticks")
+        print("\n6. A selection prints what it names, whatever the retired ticks say")
         with connect() as conn:
             execute(conn, "UPDATE survey_items SET in_buy_book = 0 WHERE id = ?", (item_ids[0],))
-            pdf_rows = buy_book_pdf_rows(conn, company_id, None)
-        pdf_ids = {int(pdf_row["id"]) for pdf_row in pdf_rows}
-        check("an unticked item still prints", item_ids[0] in pdf_ids, len(pdf_ids))
-        check("every test row prints", set(item_ids).issubset(pdf_ids), len(pdf_ids))
+            selected = buy_book_pdf_rows(conn, company_id, [item_ids[0]])
+        check(
+            "an unticked item still prints when it is selected",
+            [int(row["id"]) for row in selected] == [item_ids[0]],
+            [int(row["id"]) for row in selected],
+        )
 
     finally:
         if not args.keep:

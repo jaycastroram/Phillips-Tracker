@@ -1584,35 +1584,25 @@ def buy_book_pdf_period_rows(conn: Any, company_id: int, period_id: str) -> list
     return period_item_rows(conn, company_id, period_id)
 
 
-def buy_book_pdf_rows(conn: Any, company_id: int, item_ids: list[int] | None = None) -> list[Any]:
-    """The book's items, in catalog order.
+def buy_book_pdf_rows(conn: Any, company_id: int, item_ids: list[int]) -> list[Any]:
+    """The selected items, in catalog order.
 
-    No selection means every active item: the retired admin layout's
-    ``in_buy_book`` ticks are no longer read, so the download's default book is
-    the catalog's, and a period book comes from ``buy_book_pdf_period_rows``.
+    The PDF names its book - a period, or this list - so the retired admin
+    layout's ``in_buy_book`` ticks are never a filter here: an item is in the
+    book because someone selected it, not because a saved screen ticked it.
     """
-    if item_ids is not None:
-        ids = sorted({int(item_id) for item_id in item_ids})
-        if not ids:
-            return []
-        placeholders = ", ".join("?" for _ in ids)
-        return execute(
-            conn,
-            f"""
-            SELECT * FROM survey_items
-            WHERE company_id = ? AND is_active = ? AND id IN ({placeholders})
-            ORDER BY buy_book_sort_order ASC, sort_order ASC, id ASC
-            """,
-            (company_id, True, *ids),
-        ).fetchall()
+    ids = sorted({int(item_id) for item_id in item_ids})
+    if not ids:
+        return []
+    placeholders = ", ".join("?" for _ in ids)
     return execute(
         conn,
-        """
+        f"""
         SELECT * FROM survey_items
-        WHERE company_id = ? AND is_active = ?
+        WHERE company_id = ? AND is_active = ? AND id IN ({placeholders})
         ORDER BY buy_book_sort_order ASC, sort_order ASC, id ASC
         """,
-        (company_id, True),
+        (company_id, True, *ids),
     ).fetchall()
 
 

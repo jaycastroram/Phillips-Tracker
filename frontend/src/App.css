@@ -4083,6 +4083,28 @@ td textarea {
   max-height: 68vh;
 }
 
+.catalog-pdf-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.catalog-pdf-row label {
+  font-weight: 700;
+  font-size: 0.9rem;
+}
+
+.catalog-pdf-row select {
+  min-width: 320px;
+  min-height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--brand-gridline);
+  border-radius: 10px;
+  background: #fff;
+  font: inherit;
+}
+
 .catalog-page h2 {
   margin: 0 0 6px;
   font-size: 1rem;

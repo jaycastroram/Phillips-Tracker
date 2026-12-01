@@ -467,7 +467,9 @@ export function AdminPage({
       {tab === 'catalog' && (
         <CatalogPage
           apiFetch={apiFetch}
-          companyId={workingCompanyId}
+          // A book belongs to one storefront, so "all companies" means the
+          // admin's own rather than the first company in the list.
+          companyId={typeof companyFilter === 'number' ? workingCompanyId : _currentUser.company_id}
           isAdmin={_currentUser.role === 'admin'}
         />
       )}

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { DEFAULT_GROUPING } from '../buyBookGrouping'
 import { withCompanyQuery } from '../utils/adminCompany'
 import type { SurveyItem } from '../types'
 
@@ -297,16 +298,63 @@ function CatalogSyncPanel({ apiFetch, onDone }: { apiFetch: Props['apiFetch']; o
   )
 }
 
-/** The book as a PDF, rendered server-side with the same defaults as the page. */
+type BookPeriod = {
+  id: string
+  name: string
+  starts_on: string
+  ends_on: string
+  item_count: number
+}
+
+/** The stack the print page opens with: Brand -> Channel -> Product Type, no break. */
+const PAGE_STACK = DEFAULT_GROUPING.map((row) => ({ field: row.field, new_page: false }))
+
+/**
+ * The book as a PDF, built for one buy-in period.
+ *
+ * The server renders the same period membership and the same stack the print
+ * page uses. A book always names a period: the company's catalog can be
+ * thousands of items, and the route refuses to render it unchunked.
+ */
 function DownloadBookButton({ apiFetch, companyId }: Props) {
+  const [periods, setPeriods] = useState<BookPeriod[]>([])
+  const [periodId, setPeriodId] = useState('')
+  const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
+  const loadPeriods = useCallback(
+    () =>
+      apiFetch(companyId == null ? '/admin/buy-book/periods' : withCompanyQuery('/admin/buy-book/periods', companyId))
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (!data) return
+          const list: BookPeriod[] = data.periods || []
+          setPeriods(list)
+          setPeriodId((current) => current || data.selected_period_id || list[0]?.id || '')
+        })
+        .catch(() => undefined)
+        .finally(() => setLoading(false)),
+    [apiFetch, companyId],
+  )
+
+  useEffect(() => {
+    void loadPeriods()
+  }, [loadPeriods])
+
+  const period = periods.find((entry) => entry.id === periodId) || null
+
   async function download() {
+    if (!period) return
     setBusy(true)
     setError('')
     try {
-      const body = { ...(companyId == null ? {} : { company_id: companyId }), tz_offset_minutes: -new Date().getTimezoneOffset() }
+      const body = {
+        ...(companyId == null ? {} : { company_id: companyId }),
+        buy_in_period: period.id,
+        page_break_layers: PAGE_STACK,
+        tz_offset_minutes: -new Date().getTimezoneOffset(),
+      }
       const res = await apiFetch('/admin/buy-book/pdf', { method: 'POST', body: JSON.stringify(body) })
       if (!res.ok) {
         const detail = await res.json().catch(() => ({}))
@@ -332,10 +380,41 @@ function DownloadBookButton({ apiFetch, companyId }: Props) {
   return (
     <div className="catalog-card">
       <h2>Buy Book PDF</h2>
-      <p>The same book the print page draws, as a PDF: the cover, then the items.</p>
-      <button type="button" className="secondary-action" onClick={download} disabled={busy}>
-        {busy ? 'Building PDF…' : 'Download PDF'}
-      </button>
+      <p>
+        One buy-in period, in the order and headings the print page draws. Pick the period the
+        book is for; a whole catalog is not a book.
+      </p>
+      <div className="catalog-pdf-row">
+        <label htmlFor="catalog-book-period">Buy-in period</label>
+        <select
+          id="catalog-book-period"
+          value={periodId}
+          disabled={loading || periods.length === 0 || busy}
+          onChange={(event) => setPeriodId(event.target.value)}
+        >
+          {periods.map((entry) => (
+            <option key={entry.id} value={entry.id}>
+              {entry.name} ({entry.item_count} item{entry.item_count === 1 ? '' : 's'})
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          className="secondary-action"
+          onClick={download}
+          disabled={busy || loading || !period || period.item_count === 0}
+        >
+          {busy ? 'Building PDF…' : 'Download PDF'}
+        </button>
+      </div>
+      {!loading && periods.length === 0 && (
+        <p className="catalog-note">
+          This company has no buy-in periods in the exports yet, so there is no book to build.
+        </p>
+      )}
+      {!loading && period !== null && period.item_count === 0 && (
+        <p className="catalog-note">This period has no items for this company yet, so there is no book to build.</p>
+      )}
       {error && <div className="error">{error}</div>}
     </div>
   )
