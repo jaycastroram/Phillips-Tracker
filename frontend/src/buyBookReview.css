@@ -681,3 +681,376 @@
     grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
   }
 }
+
+/* ---------------------------------------------------------------------------
+   The buy book as a document: the storefront's buy-in period at the top,
+   filters, then one row per item under its group headings. The screen is a
+   continuous list; page breaks are a print setting, so they only decide where
+   the printed sheet starts a new page.
+   --------------------------------------------------------------------------- */
+.bb-doc {
+  box-sizing: border-box;
+  max-width: 1100px;
+  min-height: 100vh;
+  margin: 0 auto;
+  padding: 28px 20px 64px;
+  background: #fff;
+  color: var(--brand-ink, #131313);
+}
+
+.bb-doc-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  border-bottom: 2px solid var(--brand-ink, #131313);
+  padding-bottom: 14px;
+}
+
+.bb-doc-titles h1 {
+  margin: 2px 0 4px;
+  font-family: 'Poppins', sans-serif;
+  font-size: 1.8rem;
+}
+
+.bb-doc-eyebrow {
+  margin: 0;
+  color: var(--bb-red, #e2231a);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.bb-doc-period {
+  margin: 2px 0 0;
+  color: #1f2a37;
+  font-weight: 700;
+}
+
+.bb-doc-date {
+  margin: 2px 0 0;
+  color: #5a6879;
+  font-size: 0.9rem;
+}
+
+.bb-doc-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.bb-doc-tally {
+  color: #5a6879;
+  font-size: 0.85rem;
+}
+
+.bb-doc-actions button {
+  min-height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--brand-gridline, #e3e8ef);
+  border-radius: 8px;
+  background: #fff;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.bb-doc-actions button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.bb-doc-actions .bb-doc-print {
+  background: var(--bb-red, #e2231a);
+  border-color: var(--bb-red, #e2231a);
+  color: #fff;
+}
+
+.bb-doc-filters {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin: 14px 0 8px;
+}
+
+.bb-doc-filters select {
+  min-width: 170px;
+  height: 36px;
+  max-width: 260px;
+}
+
+.bb-doc-search {
+  flex: 1 1 260px;
+  min-width: 240px;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--gridline, #e6e6e6);
+  border-radius: 8px;
+}
+
+.bb-doc-reset {
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--brand-gridline, #e3e8ef);
+  border-radius: 8px;
+  background: #fff;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.bb-doc-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 22px;
+  border-top: 1px solid var(--brand-gridline, #e3e8ef);
+  border-bottom: 1px solid var(--brand-gridline, #e3e8ef);
+  padding: 8px 0;
+  margin: 10px 0 6px;
+}
+
+.bb-doc-tools-label {
+  display: inline-block;
+  margin: 0 8px 0 0;
+  color: #5a6879;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.bb-doc-stack-rows {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bb-doc-stack-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bb-doc-stack-row.is-drop {
+  outline: 2px dashed var(--bb-red, #e2231a);
+  border-radius: 6px;
+}
+
+.bb-doc-stack-number {
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--brand-gridline, #e3e8ef);
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+  color: #5a6879;
+}
+
+.bb-doc-stack-word {
+  color: #5a6879;
+  font-size: 0.82rem;
+}
+
+.bb-doc-stack-row select {
+  height: 30px;
+  min-width: 128px;
+}
+
+.bb-doc-remove,
+.bb-doc-move {
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--brand-gridline, #e3e8ef);
+  border-radius: 6px;
+  background: #fff;
+  color: #5a6879;
+  cursor: pointer;
+  line-height: 1;
+}
+
+.bb-doc-remove:hover,
+.bb-doc-move:hover:not(:disabled) {
+  color: var(--bb-red, #e2231a);
+  border-color: var(--bb-red, #e2231a);
+}
+
+.bb-doc-move:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.bb-doc-add {
+  margin: 0 0 0 2px;
+  padding: 4px 10px;
+  border: 1px dashed var(--brand-gridline, #cdd5df);
+  border-radius: 8px;
+  background: #fff;
+  font-weight: 600;
+  color: #33404d;
+  cursor: pointer;
+}
+
+.bb-doc-add:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.bb-doc-breaks {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bb-doc-breaks select {
+  height: 30px;
+  min-width: 180px;
+}
+
+.bb-doc-error {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid #f0c4c1;
+  border-radius: 10px;
+  background: #fdf3f2;
+  color: #8a1f18;
+}
+
+.bb-doc-list {
+  display: grid;
+  gap: 10px;
+}
+
+.bb-doc-group {
+  margin: 18px 0 4px;
+  border-bottom: 1px solid var(--brand-gridline, #e3e8ef);
+  padding-bottom: 6px;
+}
+
+.bb-doc-group h2 {
+  margin: 2px 0 0;
+  font-family: 'Poppins', sans-serif;
+  font-size: 1.4rem;
+}
+
+.bb-doc-subgroup {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  margin: 8px 0 0;
+  font-weight: 600;
+  color: #33404d;
+}
+
+.bb-doc-subgroup span {
+  font-size: 0.68rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #8a95a3;
+}
+
+.bb-doc-item {
+  display: grid;
+  grid-template-columns: 84px 96px minmax(0, 1fr) auto;
+  gap: 14px;
+  align-items: center;
+  padding: 10px 12px;
+  border: 1px solid var(--gridline, #e6e6e6);
+  border-radius: 10px;
+  background: #fff;
+  break-inside: avoid;
+}
+
+.bb-doc-item.is-excluded {
+  background: #fafafa;
+  opacity: 0.65;
+}
+
+.bb-doc-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  color: #5a6572;
+  white-space: nowrap;
+}
+
+.bb-doc-item .bb-item-image {
+  width: 96px;
+  height: 72px;
+  border-radius: 8px;
+  background: #f4f6f9;
+}
+
+.bb-doc-item .bb-item-image img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.bb-doc-copy h3 {
+  margin: 0 0 2px;
+  font-size: 1rem;
+}
+
+.bb-doc-meta {
+  margin: 0;
+  color: #5a6572;
+  font-size: 0.84rem;
+}
+
+.bb-doc-desc {
+  margin: 4px 0 0;
+  color: #6b7785;
+  font-size: 0.84rem;
+  line-height: 1.4;
+}
+
+.bb-doc-price {
+  font-weight: 700;
+  font-size: 0.95rem;
+  white-space: nowrap;
+}
+
+.bb-doc-empty {
+  margin: 18px 0;
+  color: #5a6879;
+}
+
+@media (max-width: 820px) {
+  .bb-doc-item {
+    grid-template-columns: 1fr;
+  }
+
+  .bb-doc-check {
+    order: -1;
+  }
+
+  .bb-doc-head {
+    flex-direction: column;
+  }
+}
+
+@media print {
+  .bb-doc-head,
+  .bb-doc-filters,
+  .bb-doc-tools,
+  .bb-doc-list,
+  .bb-doc-error {
+    display: none !important;
+  }
+
+  .bb-doc {
+    max-width: none;
+    min-height: 0;
+    padding: 0;
+  }
+}

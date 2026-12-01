@@ -240,7 +240,11 @@ function App() {
       })
       .then((data) => {
         if (!data) return
-        setSurveyItems(Array.isArray(data.items) ? data.items : [])
+        const loadedItems: SurveyItem[] = Array.isArray(data.items) ? data.items : []
+        setSurveyItems(loadedItems)
+        // The book opens with every item included: Print with nothing ticked
+        // would be a blank sheet, and the reader narrows from all of it.
+        setSelectedSurveyItemIds(loadedItems.map((item) => item.id))
         setSurveyPeriods(Array.isArray(data.periods) ? data.periods : [])
         setSurveyResolvedPeriodId(data.period?.id ?? '')
         setSurveyMessage(typeof data.message === 'string' ? data.message : '')
@@ -375,22 +379,18 @@ function App() {
     setRefreshItemsToken((tokenValue) => tokenValue + 1)
   }
 
-  async function openBuyBook() {
-    try {
-      const res = await apiFetch('/admin/buy-book-link')
-      if (!res.ok) throw new Error('no link')
-      const data = await res.json()
-      if (data?.path) window.open(data.path, '_blank', 'noopener')
-    } catch {
-      setError('Could not open the public Buy Book link.')
-    }
-  }
-
   function openPublicPath(path: string) {
+    // The storefront's own page, for the company the admin is working in:
+    // the dataset drop-down when one is picked, otherwise the admin's own
+    // storefront. A store login always gets its own company.
+    const workingCompany =
+      isAdmin && typeof adminCompanyFilter === 'number'
+        ? adminCompanies.find((company) => company.id === adminCompanyFilter) ?? null
+        : null
     const slug =
-      (isAdmin && adminWorkingCompany?.company_slug)
-      || (isAdmin && adminCompanies[0]?.company_slug)
+      workingCompany?.company_slug
       || currentUser?.company?.company_slug
+      || (isAdmin ? adminCompanies[0]?.company_slug : null)
       || companyConfig.company_slug
       || DEFAULT_COMPANY_SLUG
     window.open(`/${slug}${path}`, '_blank', 'noopener')
@@ -451,10 +451,11 @@ function App() {
   }
 
   if (isPublicBuyBookPath) {
-    return <BuyBookReviewPage {...publicBrandProps} surveyItems={surveyItems}
+    return <BuyBookReviewPage companyName={publicBrandProps.companyName} surveyItems={surveyItems}
       surveyLoading={surveyLoading} surveyError={surveyError}
       surveyQuery={surveyQuery} selectedSurveyItemIds={selectedSurveyItemIds}
-      setSurveyQuery={setSurveyQuery} toggleSurveyItem={toggleSurveyItem}
+      setSurveyQuery={setSurveyQuery} setSelectedSurveyItemIds={setSelectedSurveyItemIds}
+      toggleSurveyItem={toggleSurveyItem}
       surveyPeriods={surveyPeriods} surveyPeriodId={surveyPeriodId || surveyResolvedPeriodId}
       surveyFilterResetToken={surveyFilterResetToken} onSurveyPeriodChange={changeSurveyPeriod}
       surveyMessage={surveyMessage} />
@@ -543,11 +544,9 @@ function App() {
             <button className="nav-external" type="button" onClick={() => openPublicPath('/survey')}>
               Survey <ExternalLinkIcon />
             </button>
-            {isAdmin && (
-              <button className="nav-external" type="button" onClick={openBuyBook}>
-                Buy Book <ExternalLinkIcon />
-              </button>
-            )}
+            <button className="nav-external" type="button" onClick={() => openPublicPath('/buybook')}>
+              Buy Book <ExternalLinkIcon />
+            </button>
             <button type="button" onClick={handleLogout}>Log Out</button>
           </nav>
         </details>
