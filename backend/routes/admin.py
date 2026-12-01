@@ -14,7 +14,12 @@ from config import IS_POSTGRES, NETSUITE_SYNC_COMPANY_SLUG, SHEETS
 from database import (
     public_book_token_for,
     rotate_public_book_token,
+    MAX_PAGE_BREAK_LAYERS,
     fetch_company_by_id,
+    buy_book_filter_fields,
+    buy_book_group_by,
+    buy_book_page_break_layers,
+    normalize_page_break_layers,
     classify_interest_answer,
     close_open_survey_periods,
     company_id_for_user,
@@ -22,6 +27,7 @@ from database import (
     connect,
     copy_period_items,
     count_period_items,
+    ensure_buy_book_layout,
     ensure_legacy_survey_period,
     ensure_survey_layout,
     execute,
@@ -30,6 +36,7 @@ from database import (
     kanban_column_to_public,
     list_period_items,
     mint_survey_token,
+    normalize_buy_book_group_by,
     normalize_filter_fields,
     normalize_survey_questions,
     normalize_timestamp,
@@ -56,6 +63,7 @@ from database import (
     audit_log_to_public,
 )
 from models import (
+    BuyBookLayoutUpdate,
     CompanyUpdate,
     KanbanColumnCreate,
     KanbanColumnUpdate,
@@ -397,6 +405,128 @@ def rotate_buy_book_link(
     return {"token": token, "path": f"/book/{token}"}
 
 
+@router.get("/buy-book-layout")
+def get_buy_book_layout(
+    company_id: int | None = Query(default=None),
+    user: sqlite3.Row = Depends(get_current_user),
+) -> dict:
+    company_id = resolve_scoped_company_id(user, company_id)
+    with connect() as conn:
+        ensure_buy_book_layout(conn, company_id)
+        rows = execute(
+            conn,
+            """
+            SELECT * FROM survey_items
+            WHERE company_id = ? AND is_active = ?
+            ORDER BY buy_book_sort_order ASC, sort_order ASC, id ASC
+            """,
+            (company_id, True),
+        ).fetchall()
+        fields = buy_book_filter_fields(conn, company_id)
+        layers = buy_book_page_break_layers(conn, company_id)
+    # group_by stays for older clients; the stack is the source of truth.
+    group_by = layers[0]["field"] if layers else "none"
+    return {
+        "filter_fields": fields,
+        "group_by": group_by,
+        "page_break_layers": layers,
+        "items": [catalog_item(row, surface="buy-book") for row in rows],
+    }
+
+
+def validate_page_break_layers(entries: list[dict]) -> list[dict]:
+    """Accept a stack only when it can be rendered: known facets, no repeats, at most four.
+
+    A repeat is refused rather than silently dropped, because dropping it after
+    a save would change the book without telling the person who saved it.
+    """
+    if len(entries) > MAX_PAGE_BREAK_LAYERS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"A Buy Book has at most {MAX_PAGE_BREAK_LAYERS} layers.",
+        )
+    layers: list[dict] = []
+    owner: dict[str, int] = {}
+    for position, entry in enumerate(entries, start=1):
+        field = str(entry.get("field") or "")
+        if field in owner:
+            raise HTTPException(
+                status_code=400,
+                detail=f"{field} is already used in layer {owner[field]}; a facet can only be used once.",
+            )
+        owner[field] = position
+        layers.append({"field": field, "new_page": bool(entry.get("new_page", True))})
+    return layers
+
+
+@router.put("/buy-book-layout")
+def update_buy_book_layout(
+    payload: BuyBookLayoutUpdate,
+    company_id: int | None = Query(default=None),
+    user: sqlite3.Row = Depends(get_current_user),
+) -> dict:
+    company_id = resolve_scoped_company_id(user, company_id)
+    filter_fields = normalize_filter_fields(payload.filter_fields)
+    if payload.page_break_layers is None:
+        # Older clients still send the single Group by field.
+        group_by = normalize_buy_book_group_by(payload.group_by)
+        layers = [] if payload.group_by == "none" else [{"field": group_by, "new_page": True}]
+    else:
+        layers = validate_page_break_layers([layer.model_dump() for layer in payload.page_break_layers])
+    group_by = layers[0]["field"] if layers else "none"
+    with connect() as conn:
+        ensure_buy_book_layout(conn, company_id)
+        execute(
+            conn,
+            """
+            UPDATE buy_book_layouts
+            SET filter_fields_json = ?, group_by = ?, page_break_layers_json = ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE company_id = ?
+            """,
+            (json.dumps(filter_fields), group_by, json.dumps(layers), company_id),
+        )
+        for index, item in enumerate(payload.items, start=1):
+            # The page break is derived from the layer stack at render time, so a
+            # layout save leaves the retired manual column alone: writing the
+            # derived flag back into it would revive a column nothing reads.
+            cursor = execute(
+                conn,
+                """
+                UPDATE survey_items
+                SET in_buy_book = ?, buy_book_sort_order = ?,
+                    image_display_size = ?, image_fit = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ? AND company_id = ? AND is_active = ?
+                """,
+                (
+                    1 if item.in_buy_book else 0,
+                    index,
+                    item.image_display_size,
+                    item.image_fit,
+                    item.id,
+                    company_id,
+                    True,
+                ),
+            )
+            if cursor.rowcount == 0:
+                raise HTTPException(status.HTTP_404_NOT_FOUND, "Catalog item not found")
+        rows = execute(
+            conn,
+            """
+            SELECT * FROM survey_items
+            WHERE company_id = ? AND is_active = ?
+            ORDER BY buy_book_sort_order ASC, sort_order ASC, id ASC
+            """,
+            (company_id, True),
+        ).fetchall()
+    return {
+        "filter_fields": filter_fields,
+        "group_by": group_by,
+        "page_break_layers": layers,
+        "items": [catalog_item(row, surface="buy-book") for row in rows],
+    }
+
+
 # ---------------------------------------------------------------------------
 # Catalog sync (a read-only reconciliation against the NetSuite item master)
 # ---------------------------------------------------------------------------
@@ -429,31 +559,6 @@ def catalog_sync_company(conn: Any, user: Any, company_id: int | None) -> Any:
             )
         return company
     return fetch_company_by_id(conn, resolve_scoped_company_id(user, None))
-
-
-@router.get("/catalog/items")
-def list_catalog_items(
-    company_id: int | None = Query(default=None),
-    user: sqlite3.Row = Depends(get_current_user),
-) -> dict:
-    """The catalog as the admin screen shows it: every active item, in order.
-
-    The Buy Book Layout screen used to return this; it is now the only reader of
-    the catalog list, and it carries no layout: grouping, page breaks and
-    selection live on the public print page.
-    """
-    company_id = resolve_scoped_company_id(user, company_id)
-    with connect() as conn:
-        rows = execute(
-            conn,
-            """
-            SELECT * FROM survey_items
-            WHERE company_id = ? AND is_active = ?
-            ORDER BY buy_book_sort_order ASC, sort_order ASC, id ASC
-            """,
-            (company_id, True),
-        ).fetchall()
-    return {"items": [catalog_item(row, surface="buy-book") for row in rows]}
 
 
 @router.post("/catalog/sync")

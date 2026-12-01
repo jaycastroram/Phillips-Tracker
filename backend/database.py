@@ -808,10 +808,26 @@ def ensure_buy_book_layout(conn: Any, company_id: int) -> Any:
     return execute(conn, "SELECT * FROM buy_book_layouts WHERE id = ?", (cursor.lastrowid,)).fetchone()
 
 
+def buy_book_filter_fields(conn: Any, company_id: int) -> list[str]:
+    layout = ensure_buy_book_layout(conn, company_id)
+    try:
+        stored_fields = json.loads(layout["filter_fields_json"] or "[]")
+    except json.JSONDecodeError:
+        return list(DEFAULT_SURVEY_FILTER_FIELDS)
+    if not isinstance(stored_fields, list):
+        return list(DEFAULT_SURVEY_FILTER_FIELDS)
+    return normalize_filter_fields([str(f) for f in stored_fields])
+
+
 def normalize_buy_book_group_by(value: str | None) -> str:
     if value in BUY_BOOK_GROUP_FIELDS:
         return value or DEFAULT_BUY_BOOK_GROUP_BY
     return DEFAULT_BUY_BOOK_GROUP_BY
+
+
+def buy_book_group_by(conn: Any, company_id: int) -> str:
+    layout = ensure_buy_book_layout(conn, company_id)
+    return normalize_buy_book_group_by(_row_get(layout, "group_by", DEFAULT_BUY_BOOK_GROUP_BY))
 
 
 # ---------------------------------------------------------------------------
@@ -824,15 +840,7 @@ def normalize_buy_book_group_by(value: str | None) -> str:
 # whenever its value changes; an unticked layer still groups and sorts, it just
 # does not force a break.
 
-# The print page's own defaults: Brand -> Channel -> Product Type, sorted in
-# that order, with no page break. The book and its PDF read these and never a
-# stored layout row, so the retired Buy Book Layout screen cannot change what a
-# reader gets.
-DEFAULT_BUY_BOOK_LAYERS: list[dict[str, Any]] = [
-    {"field": "brand", "new_page": False},
-    {"field": "channel", "new_page": False},
-    {"field": "product_type", "new_page": False},
-]
+MAX_PAGE_BREAK_LAYERS = 4
 
 
 def _layer_key(value: Any) -> str:
@@ -842,6 +850,65 @@ def _layer_key(value: Any) -> str:
     three have to land in one group or the book grows a page for each spelling.
     """
     return " ".join(str(value or "").split()).casefold()
+
+
+def normalize_page_break_layers(value: Any) -> list[dict[str, Any]]:
+    """Coerce stored JSON into a usable stack: valid facets, one entry per facet.
+
+    Returns an empty list for anything unusable - the caller decides what an
+    empty stack means, because "never saved" and "saved empty" are different.
+    A repeated facet keeps its first layer and drops the later ones, so a bad
+    stored stack can never 500 a page load.
+    """
+    if isinstance(value, str):
+        try:
+            value = json.loads(value or "[]")
+        except json.JSONDecodeError:
+            return []
+    if not isinstance(value, list):
+        return []
+
+    layers: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for entry in value:
+        if isinstance(entry, str):
+            field, new_page = entry, True
+        elif isinstance(entry, dict):
+            field = str(entry.get("field") or "").strip()
+            new_page = bool(entry.get("new_page", True))
+        else:
+            continue
+        if field in seen or not BUY_BOOK_GROUP_FIELDS.get(field):
+            continue
+        seen.add(field)
+        layers.append({"field": field, "new_page": new_page})
+        if len(layers) >= MAX_PAGE_BREAK_LAYERS:
+            break
+    return layers
+
+
+def _legacy_layers(layout: Any) -> list[dict[str, Any]]:
+    """A layout saved before layers existed: its single Group by, or no grouping."""
+    raw = str(_row_get(layout, "group_by", "") or "").strip()
+    if raw == "none":
+        return []
+    return [{"field": normalize_buy_book_group_by(raw), "new_page": True}]
+
+
+def buy_book_page_break_layers(conn: Any, company_id: int) -> list[dict[str, Any]]:
+    layout = ensure_buy_book_layout(conn, company_id)
+    stored = _row_get(layout, "page_break_layers_json", None)
+    text = str(stored or "").strip()
+    group_by = str(_row_get(layout, "group_by", "") or "").strip()
+    if not text or (text == "[]" and group_by != "none"):
+        # Never saved: read the legacy Group by, which is what the book rendered with.
+        # "[]" with a real group_by is the old column default, not a choice - a
+        # saved empty stack always writes group_by 'none' with it.
+        return _legacy_layers(layout)
+    layers = normalize_page_break_layers(stored)
+    if layers:
+        return layers
+    return _legacy_layers(layout)
 
 
 def _layer_value(item: dict[str, Any], field: str) -> str:
@@ -1584,25 +1651,35 @@ def buy_book_pdf_period_rows(conn: Any, company_id: int, period_id: str) -> list
     return period_item_rows(conn, company_id, period_id)
 
 
-def buy_book_pdf_rows(conn: Any, company_id: int, item_ids: list[int]) -> list[Any]:
-    """The selected items, in catalog order.
+def buy_book_pdf_rows(conn: Any, company_id: int, item_ids: list[int] | None = None) -> list[Any]:
+    """The book's items, in catalog order.
 
-    The PDF names its book - a period, or this list - so the retired admin
-    layout's ``in_buy_book`` ticks are never a filter here: an item is in the
-    book because someone selected it, not because a saved screen ticked it.
+    No selection means the whole Buy Book - the admin layout GET returns every
+    active item, so the ``in_buy_book`` filter is applied here rather than
+    inherited from the caller.
     """
-    ids = sorted({int(item_id) for item_id in item_ids})
-    if not ids:
-        return []
-    placeholders = ", ".join("?" for _ in ids)
+    if item_ids is not None:
+        ids = sorted({int(item_id) for item_id in item_ids})
+        if not ids:
+            return []
+        placeholders = ", ".join("?" for _ in ids)
+        return execute(
+            conn,
+            f"""
+            SELECT * FROM survey_items
+            WHERE company_id = ? AND is_active = ? AND id IN ({placeholders})
+            ORDER BY buy_book_sort_order ASC, sort_order ASC, id ASC
+            """,
+            (company_id, True, *ids),
+        ).fetchall()
     return execute(
         conn,
-        f"""
+        """
         SELECT * FROM survey_items
-        WHERE company_id = ? AND is_active = ? AND id IN ({placeholders})
+        WHERE company_id = ? AND is_active = ? AND in_buy_book = ?
         ORDER BY buy_book_sort_order ASC, sort_order ASC, id ASC
         """,
-        (company_id, True, *ids),
+        (company_id, True, 1),
     ).fetchall()
 
 

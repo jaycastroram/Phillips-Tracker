@@ -15,10 +15,10 @@ from buy_book_periods import (
 )
 from config import IS_POSTGRES
 from database import (
-    DEFAULT_BUY_BOOK_LAYERS,
-    DEFAULT_SURVEY_FILTER_FIELDS,
     apply_buy_book_layers,
+    buy_book_filter_fields,
     buy_book_period_facets,
+    buy_book_page_break_layers,
     company_by_public_book_token,
     company_to_public,
     connect,
@@ -306,11 +306,8 @@ def _buy_book_period_payload(company: Any, period_ref: str = "", q: str = "") ->
             default_id = default_period_id(periods)
             selected = next((period for period in periods if period["id"] == default_id), None)
 
-        # The print page owns the book's stack now; the stored layout is read
-        # by nothing, so neither the order nor the headings can change under a
-        # reader when an old row is edited or deleted.
-        fields = list(DEFAULT_SURVEY_FILTER_FIELDS)
-        layers = DEFAULT_BUY_BOOK_LAYERS
+        fields = buy_book_filter_fields(conn, company_id)
+        layers = buy_book_page_break_layers(conn, company_id)
         company_row = execute(conn, "SELECT * FROM companies WHERE id = ?", (company_id,)).fetchone()
         rows = (
             period_item_rows(conn, company_id, selected["id"],

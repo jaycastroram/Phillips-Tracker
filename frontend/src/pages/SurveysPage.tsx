@@ -5,10 +5,11 @@ import {
   withCompanyQuery,
   type AdminCompanyFilter,
 } from '../utils/adminCompany'
+import { BuyBookLayoutPage } from './BuyBookLayoutPage'
 import { SurveyDashboardPage } from './SurveyDashboardPage'
 import { SurveyPeriodsPage } from './SurveyPeriodsPage'
 
-type SurveysTab = 'manage' | 'results'
+type SurveysTab = 'manage' | 'buy-book' | 'results'
 
 type Props = {
   currentUser: AppUser
@@ -67,6 +68,15 @@ export function SurveysPage({
         >
           Create / Manage
         </button>
+        {isAdmin && (
+          <button
+            className={tab === 'buy-book' ? 'active' : ''}
+            type="button"
+            onClick={() => setTab('buy-book')}
+          >
+            Buy Book Layout
+          </button>
+        )}
         <button
           className={tab === 'results' ? 'active' : ''}
           type="button"
@@ -78,6 +88,13 @@ export function SurveysPage({
 
       <div key={workingCompanyId ?? 'home'}>
         {tab === 'manage' && <SurveyPeriodsPage apiFetch={scopedApiFetch} companySlug={companySlug} />}
+        {tab === 'buy-book' && (
+          <BuyBookLayoutPage
+            apiFetch={scopedApiFetch}
+            companyId={workingCompanyId}
+            isAdmin={isAdmin}
+          />
+        )}
         {tab === 'results' && (
           <SurveyDashboardPage apiFetch={scopedApiFetch} onExport={onDownloadSurveyResponses} />
         )}

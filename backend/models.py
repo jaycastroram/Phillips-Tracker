@@ -193,6 +193,29 @@ class SurveyLayoutUpdate(BaseModel):
     items: list[SurveyLayoutItemUpdate] = []
 
 
+class BuyBookLayoutItemUpdate(BaseModel):
+    id: int
+    in_buy_book: bool = True
+    page_break_before: bool = False
+    image_display_size: Literal["small", "medium", "large", "full"] = "medium"
+    image_fit: Literal["contain", "cover"] = "contain"
+
+
+class BuyBookLayer(BaseModel):
+    """One level of the Buy Book stack: sort by the facet, break when ticked."""
+
+    field: Literal["brand", "channel", "key_program", "product_type"]
+    new_page: bool = True
+
+
+class BuyBookLayoutUpdate(BaseModel):
+    filter_fields: list[str] = []
+    # Legacy single-facet field; ignored when page_break_layers is passed.
+    group_by: Literal["brand", "channel", "key_program", "product_type", "none"] = "brand"
+    page_break_layers: list[BuyBookLayer] | None = None
+    items: list[BuyBookLayoutItemUpdate] = []
+
+
 class BuyBookCover(BaseModel):
     """The Buy Book cover, per period. Every field is optional; blank means
     "use the default", so a period stores only what it overrides."""
@@ -225,13 +248,6 @@ class SurveyPeriodLayoutUpdate(BaseModel):
     items: list[SurveyItemInput] = []
 
 
-class BuyBookLayer(BaseModel):
-    """One level of the print page's stack: sort by the facet, break when ticked."""
-
-    field: Literal["brand", "channel", "key_program", "product_type"]
-    new_page: bool = False
-
-
 class BuyBookPdfRequest(BaseModel):
     """What the Buy Book PDF route accepts, and nothing else."""
 
@@ -241,9 +257,6 @@ class BuyBookPdfRequest(BaseModel):
     # items; period_id still decides the stored cover when both are given.
     buy_in_period: str | None = None
     item_ids: list[int] | None = None
-    # The stack the print page is showing. Blank means its own defaults
-    # (Brand -> Channel -> Product Type, no page break), never a saved layout.
-    page_break_layers: list[BuyBookLayer] | None = None
     # A clock hint, not cover content: the browser sends
     # -Date.getTimezoneOffset(), so a book built at 8 PM in New York prints
     # today's date rather than tomorrow's. It is never stored.

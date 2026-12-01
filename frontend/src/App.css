@@ -5130,24 +5130,12 @@ img.survey-question-image {
    page. `.bb-print-book` holds every page, laid out as the generated document
    lays it out, and only print shows it - so Ctrl+P and the Print button break
    in exactly the same places.
-
-   The sheet is landscape, and `size: landscape` (not `size: Letter landscape`)
-   leaves the paper choice to the reader's printer dialog while still asking
-   for the short edge as the top. The re-fit is for the wider, shorter content
-   box: 259 x 196 mm inside 10mm margins, so six columns of 156 x 142 px tiles
-   with a 70 px image (four rows) instead of the portrait sheet's five columns
-   of 141 x 126 px tiles with a 54 px image (seven rows).
    --------------------------------------------------------------------------- */
 .bb-print-book {
   display: none;
 }
 
 @media print {
-  @page {
-    size: landscape;
-    margin: 10mm;
-  }
-
   .bb-header,
   .bb-card,
   .bb-pager,
@@ -5167,13 +5155,7 @@ img.survey-question-image {
     display: block;
   }
 
-  /* The page is the grid: six equal columns, so a full brand page fits one
-     sheet whatever the brand's item count. */
   .bb-print-page {
-    display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
-    gap: 5px 8px;
-    align-content: start;
     break-before: page;
     page-break-before: always;
   }
@@ -5183,59 +5165,18 @@ img.survey-question-image {
     page-break-before: auto;
   }
 
-  /* Fixed heading heights: the page-fitting arithmetic in buyBookGrouping.ts
-     packs lines against these three numbers, so they must not drift with the
-     font. */
-  .bb-print-head {
-    grid-column: 1 / -1;
-    break-after: avoid;
-    page-break-after: avoid;
-    height: 22px;
-    line-height: 22px;
-    margin: 0;
-    font-weight: 700;
-  }
-
-  .bb-print-head--0 {
-    font-size: 17px;
-  }
-
-  .bb-print-head--1 {
-    height: 15px;
-    line-height: 15px;
-    font-size: 12px;
-  }
-
-  .bb-print-head--2 {
-    height: 14px;
-    line-height: 14px;
-    font-size: 10.5px;
-    color: #444;
-  }
-
   .bb-print-row {
-    display: grid;
-    grid-template-rows: 70px auto;
-    height: 142px;
-    padding: 4px;
-    border: 1px solid #e5e5ea;
-    border-radius: 6px;
+    display: inline-block;
+    vertical-align: top;
+    width: 31%;
+    margin: 0 1% 12px;
     break-inside: avoid;
     page-break-inside: avoid;
-    overflow: hidden;
   }
 
-  .bb-print-row .bb-item-image {
-    width: 100%;
-    height: 70px;
-    min-height: 0;
-    border-radius: 4px;
-    background: #f6f6f8;
-  }
-
-  .bb-print-row .bb-item-image img {
+  .bb-print-row img {
     max-width: 100%;
-    max-height: 70px;
+    max-height: 110px;
     object-fit: contain;
   }
 

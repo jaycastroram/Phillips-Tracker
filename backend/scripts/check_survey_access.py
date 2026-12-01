@@ -552,12 +552,12 @@ def main() -> int:
 
         # --------------------------------------------------------------
         print("\n13. Admin buy-book endpoints require a session")
-        anonymous = client.get("/api/admin/catalog/items")
-        check("the admin catalog without a session -> 401", anonymous.status_code == 401, str(anonymous.status_code))
+        anonymous = client.get("/api/admin/buy-book-layout")
+        check("buy-book layout without a session -> 401", anonymous.status_code == 401, str(anonymous.status_code))
         other_editor = login(client, "demo@example.com", "Demo1234")
         if editor_headers := other_editor:
             scoped = client.get(
-                "/api/admin/catalog/items",
+                "/api/admin/buy-book-layout",
                 headers=editor_headers,
                 params={"company_id": company_id},
             )
