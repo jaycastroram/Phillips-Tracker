@@ -526,9 +526,7 @@ function App() {
           <summary>Menu</summary>
           <nav className="app-nav" aria-label="Primary navigation">
             <button className={page === 'tracker' ? 'active' : ''} type="button" onClick={() => setPage('tracker')}>Tracker</button>
-            {isAdmin && (
-              <button className={page === 'surveys' ? 'active' : ''} type="button" onClick={() => setPage('surveys')}>Surveys</button>
-            )}
+            <button className={page === 'surveys' ? 'active' : ''} type="button" onClick={() => setPage('surveys')}>Surveys</button>
             {isAdmin && <>
               <button className={page === 'admin-users' ? 'active' : ''} type="button" onClick={() => setPage('admin-users')}>Admin Settings</button>
               <button className={page === 'system-log' ? 'active' : ''} type="button" onClick={() => setPage('system-log')}>System Log</button>
