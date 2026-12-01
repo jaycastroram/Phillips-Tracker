@@ -45,9 +45,13 @@ that names its period by name resolves to the same id.
 
 Scope
 -----
-Only one company is built today (Phillips). When the period rows carry a
-company column, rows that name another company are dropped; rows with no
-company column are Phillips's.
+One export set carries every storefront: each row names its company in a
+``company`` column, and a read keeps only the rows whose company is the one
+asked for. A company is named the way NetSuite writes it (``Infinium Spirits``,
+``Freixenet Mionetto USA Inc.``) while the company record may be shorter
+(``Infinium``), so the slug is matched as a prefix as well as the name. Rows
+with no company column are Phillips's, which is the shape the first dataset
+shipped in.
 """
 
 from __future__ import annotations
@@ -112,6 +116,24 @@ def split_item_ids(value: Any) -> list[str]:
     return [part.strip() for part in str(value or "").split(":") if part.strip()]
 
 
+def printed_price(value: Any) -> str:
+    """A price cell as money, or nothing when it is zero.
+
+    NetSuite writes an unpriced row as ``.00``; printed as-is that reads
+    ``$.00`` on the page and ``Price: .00`` in the PDF. A zero is not a price
+    the owner set, so the row states none and the catalog's own price (if any)
+    is the one shown. A real amount is normalised to two decimals.
+    """
+    text = str(value or "").strip().replace("$", "").replace(",", "")
+    if not text:
+        return ""
+    try:
+        amount = float(text)
+    except ValueError:
+        return text
+    return f"{amount:.2f}" if amount else ""
+
+
 def _norm(value: Any) -> str:
     return " ".join(str(value or "").replace("_", " ").lower().split())
 
@@ -173,13 +195,30 @@ def read_rows(kind: str) -> list[_Row]:
         return []
 
 
+def _scope_key(value: Any) -> str:
+    """A company name or slug as one word, so "Freixenet Mionetto" folds alike.
+
+    ``_norm`` keeps hyphens because period ids use them; a slug's punctuation
+    only gets in the way of comparing it with NetSuite's company name.
+    """
+    return re.sub(r"[^a-z0-9]+", "", str(value or "").lower())
+
+
 def _company_matches(row: _Row, company_name: str, company_slug: str) -> bool:
-    """Keep a period row when it names this company, or names none at all."""
+    """Keep a period row when it names this company, or names none at all.
+
+    An export names a storefront as NetSuite writes it ("Infinium Spirits",
+    "Freixenet Mionetto USA Inc."), which can be longer than the company record
+    ("Infinium"), so the slug is compared as a prefix too. An empty slug never
+    matches: it would otherwise make every named row belong to no company.
+    """
     named = row.pick(COMPANY_COLUMNS)
     if not named:
         return True
-    folded = _norm(named)
-    return folded in {_norm(company_name), _norm(company_slug)} or _norm(company_slug) in folded
+    folded = _scope_key(named)
+    slug = _scope_key(company_slug)
+    wanted = {_scope_key(company_name), slug} - {""}
+    return folded in wanted or bool(slug and slug in folded)
 
 
 def period_rows(company_name: str = DEFAULT_COMPANY_NAME,
@@ -366,7 +405,7 @@ def period_item_details(period_id: str,
         if _period_key(row.pick(ITEM_PERIOD_COLUMNS)) not in wanted:
             continue
         name = plain_text(row.pick(ITEM_NAME_COLUMNS))
-        price = row.pick(ITEM_PRICE_COLUMNS)
+        price = printed_price(row.pick(ITEM_PRICE_COLUMNS))
         description = plain_text(row.pick(ITEM_DESCRIPTION_COLUMNS))
         if not name and not price and not description:
             continue

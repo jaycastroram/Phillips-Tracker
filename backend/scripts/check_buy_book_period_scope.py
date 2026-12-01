@@ -138,6 +138,22 @@ SKU_OUTSIDE = ("SKUINT-2001", "9900_2001", "Not In Any Period")
 # from the owner's other-brand item list (502): it must never print.
 SKU_GHOSTS = ("9900_GONE-1", "9900_GONE-2", "3206_FX-72231")
 
+# The shipped dataset names four storefronts. A check company reuses
+# Infinium's name (the way NetSuite writes it) so the read has to scope by
+# company rather than by file.
+# The company record is usually shorter than the name NetSuite writes, so
+# these scopes go through the slug-prefix rule rather than an exact match.
+SHIPPED_INFINIUM = ("Infinium", "infinium")
+SHIPPED_FXM = ("Freixenet Mionetto", "freixenet-mionetto")
+SHIPPED_G2G = ("good2grow", "good2grow")
+INFINIUM_SLUG = "check-infinium"
+# The name the export writes; the temp company below carries it so the read has
+# to scope by company rather than by file.
+INFINIUM_EXPORT_NAME = "Infinium Spirits"
+INFINIUM_PERIOD = "2026-Infinium Buy H127 (Q1Q2) Program (10/26-10/30)"
+# Three ids this period alone names, so its count is exactly the catalog rows.
+INFINIUM_IDS = ("3200_73282", "3200_70097", "3200_66076")
+
 
 def build_exports(folder: Path) -> None:
     write_dataset(
@@ -243,6 +259,8 @@ def main() -> int:
         ).fetchone()["n"])
 
     created_item_ids: list[int] = []
+    extra_item_ids: list[int] = []
+    extra_company_id: int | None = None
     previous_exports = os.environ.get("SMARTBUY_EXPORTS_DIR")
     exports_dir = Path(tempfile.mkdtemp(prefix="sb-scope-exports-"))
     empty_dir = Path(tempfile.mkdtemp(prefix="sb-scope-empty-"))
@@ -619,14 +637,15 @@ def main() -> int:
                   sku_text[:160].replace("\n", " / "))
 
         # ------------------------------------------------------------------
-        print("\n8b. The shipped Phillips dataset is that period, priced and described")
+        print("\n8b. The shipped per-company dataset is one file for every storefront")
         os.environ.pop("SMARTBUY_EXPORTS_DIR", None)
         shipped = list_periods()
-        check("the shipped dataset holds one Phillips period", len(shipped) == 1, shipped)
+        check("Phillips sees its one period", len(shipped) == 1, shipped)
         period_name = shipped[0]["name"] if shipped else ""
         check("it is named as NetSuite writes it", period_name == "2026-Phillips Buy H127 (9/28-10/4)",
               period_name)
         shipped_ids = period_item_ids(period_name) if period_name else []
+        phillips_ids = set(shipped_ids)
         check("63 distinct items, never the file's row count", len(shipped_ids) == 63, len(shipped_ids))
         check("the drop-down count says 63", shipped[0].get("item_count") == 63 if shipped else False,
               shipped[0].get("item_count") if shipped else None)
@@ -648,6 +667,112 @@ def main() -> int:
                             and "NEXT PRICE BREAK" not in shipped_details[item_id]["name"]
                             for item_id in named),
               [shipped_details[item_id]["name"] for item_id in named[:2]])
+
+        # The same file names three more storefronts, and no read may see
+        # another company's rows: the counts below are the members each
+        # period's own rows name.
+        scopes = [
+            # company name, slug, {period name: member count}
+            (SHIPPED_INFINIUM[0], SHIPPED_INFINIUM[1],
+             {"2026-Infinium Buy H127 (Q1Q2) Program (10/26-10/30)": 78,
+              "2026-Infinium Buy H127 Evergreen (8/31-9/28)": 85,
+              "2026-Infinium Buy H127 (Orig Buy-Save for testing)": 85}),
+            (SHIPPED_FXM[0], SHIPPED_FXM[1],
+             {"2026-FXM Buy T227 (10/19-10/30)": 30}),
+            (SHIPPED_G2G[0], SHIPPED_G2G[1],
+             {"2026-G2G Buy 2027 Apparel (12/7-12/18)": 32}),
+        ]
+        seen_periods = {period["id"] for period in shipped}
+        for company_name, company_slug, expected_counts in scopes:
+            periods = list_periods(company_name, company_slug)
+            counts = {period["name"]: period["item_count"] for period in periods}
+            check(f"{company_name} sees only its own periods", counts == expected_counts, counts)
+            check(f"{company_name} shares no period id with Phillips",
+                  not (seen_periods & {period["id"] for period in periods}),
+                  sorted(seen_periods & {period["id"] for period in periods}))
+            for period in periods:
+                ids = set(period_item_ids(period["name"], company_name, company_slug))
+                check(f"{period['name']} holds none of Phillips's ids",
+                      not (ids & phillips_ids), sorted(ids & phillips_ids)[:3])
+        unpriced = [
+            (period["name"], item_id)
+            for period in list_periods(*SHIPPED_INFINIUM)
+            for item_id, stated in period_item_details(period["name"], *SHIPPED_INFINIUM).items()
+            if stated.get("price") in {".00", "0", "0.00"}
+        ]
+        check("an unpriced row states no price, so the catalog's shows instead",
+              not unpriced, unpriced[:3])
+        check("a storefront with no rows in the file has no periods",
+              list_periods("Demo Spirits Co", "demo-spirits") == [], "demo-spirits")
+
+        # ------------------------------------------------------------------
+        print("\n8c. A second storefront works end to end from the same file")
+        with connect() as conn:
+            existing = fetch_company_by_slug(conn, INFINIUM_SLUG)
+            if existing is None:
+                cursor = execute(conn, "INSERT INTO companies (slug, name) VALUES (?, ?)",
+                                 (INFINIUM_SLUG, INFINIUM_EXPORT_NAME))
+                extra_company_id = int(cursor.lastrowid)
+            else:
+                extra_company_id = int(existing["id"])
+            for netsuite_id in INFINIUM_IDS:
+                execute(
+                    conn,
+                    """
+                    INSERT INTO survey_items (
+                        company_id, item_name, brand, channel, product_type, key_program,
+                        item_description, uom, price, image_url, netsuite_item_id,
+                        sort_order, buy_book_sort_order, in_buy_book, is_active
+                    ) VALUES (?, ?, ?, ?, ?, '', '', '', '', '', ?, 0, 0, ?, ?)
+                    """,
+                    (extra_company_id, f"Infinium Check {netsuite_id}", "Corralejo", "On-Premise",
+                     "Barware", netsuite_id, 1, True if IS_POSTGRES else 1),
+                )
+            extra_item_ids = [
+                int(row["id"])
+                for row in execute(
+                    conn,
+                    "SELECT id FROM survey_items WHERE company_id = ? AND netsuite_item_id IN (?, ?, ?)",
+                    (extra_company_id, *INFINIUM_IDS),
+                ).fetchall()
+            ]
+        infinium_periods = client.get("/api/public/buy-book/periods",
+                                      params={"company": INFINIUM_SLUG})
+        check("the second storefront's periods -> 200", infinium_periods.status_code == 200,
+              str(infinium_periods.status_code))
+        listed_counts = {period["name"]: period["item_count"]
+                         for period in infinium_periods.json().get("periods", [])}
+        check("it counts only the items its catalog can print",
+              listed_counts.get(INFINIUM_PERIOD) == len(INFINIUM_IDS), listed_counts)
+        check("it never lists a Phillips period",
+              "2026-Phillips Buy H127 (9/28-10/4)" not in listed_counts, sorted(listed_counts))
+        infinium_book = client.get(
+            f"/api/public/{INFINIUM_SLUG}/survey-items",
+            params={"surface": "buy-book", "period": INFINIUM_PERIOD},
+        )
+        check("its book opens on its own period", infinium_book.status_code == 200
+              and row_ids(infinium_book.json()) == set(extra_item_ids),
+              f"HTTP {infinium_book.status_code} {item_names(infinium_book.json()) if infinium_book.status_code == 200 else ''}")
+        check("no Phillips item leaks into it",
+              not (row_ids(infinium_book.json()) & set(phillips_ids)) if infinium_book.status_code == 200 else False,
+              item_names(infinium_book.json()) if infinium_book.status_code == 200 else "")
+        infinium_pdf = client.post(
+            "/api/admin/buy-book/pdf",
+            headers=headers,
+            json={"company_id": extra_company_id, "buy_in_period": INFINIUM_PERIOD},
+        )
+        check("its period prints a PDF of its own items, not an empty book",
+              infinium_pdf.status_code == 200, f"HTTP {infinium_pdf.status_code} {infinium_pdf.text[:160]}")
+        if infinium_pdf.status_code == 200:
+            pages, text = pdf_text(infinium_pdf.content)
+            check("the PDF's page count matches its 3 items",
+                  pages == expected_page_count(infinium_book.json().get("items", [])),
+                  f"{pages} vs {expected_page_count(infinium_book.json().get('items', []))}")
+            check("the PDF prints the Infinium item, not a Phillips one",
+                  "Infinium Corralejo Cinco Papel Picado" in " ".join(text.split())
+                  and "Kamora" not in text, text[:160].replace("\n", " / "))
+            check("an unpriced row never prints as \"Price: .00\"",
+                  "Price: .00" not in text and "Price: $" not in text, text[-200:].replace("\n", " / "))
     finally:
         os.environ.pop("SMARTBUY_EXPORTS_DIR", None)
         if previous_exports is not None:
@@ -657,9 +782,12 @@ def main() -> int:
         shutil.rmtree(sku_dir, ignore_errors=True)
         if not args.keep:
             with connect() as conn:
-                for item_id in [*created_item_ids, *sku_item_ids]:
+                for item_id in [*created_item_ids, *sku_item_ids, *extra_item_ids]:
                     execute(conn, "DELETE FROM survey_items WHERE id = ?", (item_id,))
-            print(f"\nCleaned up {len(created_item_ids) + len(sku_item_ids)} catalog rows.")
+                if extra_company_id is not None:
+                    execute(conn, "DELETE FROM companies WHERE id = ?", (extra_company_id,))
+            print(f"\nCleaned up {len(created_item_ids) + len(sku_item_ids) + len(extra_item_ids)} "
+                  f"catalog rows and {1 if extra_company_id is not None else 0} check company.")
 
     if FAILURES:
         print(f"\nFAILURES ({len(FAILURES)}):")

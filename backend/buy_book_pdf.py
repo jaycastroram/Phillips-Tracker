@@ -225,6 +225,22 @@ def _fit_size(text: str, font: str, width: float, start: float, minimum: float) 
     return size
 
 
+def _fit_title(text: str) -> tuple[str, float]:
+    """The cover title inside the content width: shrink it, then elide it.
+
+    A buy-in period's name can be longer than the sheet, and ``_fit_size``
+    stops at ``MIN_TITLE_SIZE`` — past that the line would run off the page.
+    """
+    size = _fit_size(text, _bold(), CONTENT_WIDTH, MAX_TITLE_SIZE, MIN_TITLE_SIZE)
+    while size > 15.0 and _width(text, _bold(), size) > CONTENT_WIDTH:
+        size -= 0.5
+    if _width(text, _bold(), size) > CONTENT_WIDTH:
+        while text and _width(text + "\u2026", _bold(), size) > CONTENT_WIDTH:
+            text = text[:-1]
+        text = f"{text.rstrip()}\u2026" if text else "Buy Book"
+    return text, size
+
+
 def _right_text(pdf: canvas.Canvas, x: float, y: float, text: str, font: str, size: float, color) -> None:
     pdf.setFont(font, size)
     pdf.setFillColor(color)
@@ -374,8 +390,7 @@ def _draw_cover(pdf: canvas.Canvas, cover: dict[str, str], images: dict[str, Any
         pdf.setFillColor(FAINT)
         pdf.drawString(MARGIN, y, _truncate(eyebrow, 54))
 
-    title = _one_line(cover.get("title") or "Buy Book")
-    title_size = _fit_size(title, _bold(), CONTENT_WIDTH, MAX_TITLE_SIZE, MIN_TITLE_SIZE)
+    title, title_size = _fit_title(_one_line(cover.get("title") or "Buy Book"))
     y -= title_size + 12
     pdf.setFont(_bold(), title_size)
     pdf.setFillColor(INK)

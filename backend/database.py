@@ -1557,10 +1557,21 @@ def buy_book_pdf_period_rows(conn: Any, company_id: int, period_id: str) -> list
     The PDF renders from this when a period is chosen, so a period book is that
     period's items rather than the whole catalog under the period's name. The
     membership lives in the exports, so the lookup stays there.
+
+    The export now carries every company in one file, so the lookup states
+    whose it is: without the company's name and slug the reader would fall back
+    to Phillips and print an empty book for every other storefront.
     """
     from buy_book_periods import period_item_rows
 
-    return period_item_rows(conn, company_id, period_id)
+    company = fetch_company_by_id(conn, company_id)
+    return period_item_rows(
+        conn,
+        company_id,
+        period_id,
+        company_name=str(row_value(company, "name", "") or ""),
+        company_slug=str(row_value(company, "slug", "") or ""),
+    )
 
 
 def buy_book_pdf_rows(conn: Any, company_id: int, item_ids: list[int]) -> list[Any]:

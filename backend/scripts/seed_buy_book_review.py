@@ -26,13 +26,12 @@ if not os.environ.get("SMARTBUY_DB_PATH"):
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.append(str(BACKEND))
 
+from buy_book_periods import latest_csv  # noqa: E402
 from config import DB_PATH  # noqa: E402
 from database import connect, execute, fetch_company_by_slug  # noqa: E402
 from init_db import init_db  # noqa: E402
 
 PERIOD = "2026-Phillips Buy H127 (9/28-10/4)"
-PERIODS_CSV = BACKEND.parent / "data" / "exports" / "periods" / "phillips-buy-in-periods.csv"
-ITEMS_CSV = BACKEND.parent / "data" / "exports" / "items" / "phillips-buy-in-items.csv"
 IMAGES_DIR = BACKEND.parent / "frontend" / "public" / "demo-items"
 
 
@@ -46,7 +45,12 @@ def read_period_columns() -> tuple[dict[str, str], dict[str, str]]:
     """
     names: dict[str, str] = {}
     descriptions: dict[str, str] = {}
-    with ITEMS_CSV.open(newline="", encoding="utf-8-sig") as handle:
+    # The dataset holds every storefront now; the period name picks Phillips's
+    # rows, so the file's own name does not matter.
+    items_csv = latest_csv("items")
+    if items_csv is None:
+        raise SystemExit("No items export under data/exports/items to seed from.")
+    with items_csv.open(newline="", encoding="utf-8-sig") as handle:
         for row in csv.DictReader(handle):
             if row.get("Buy-In Period") != PERIOD:
                 continue

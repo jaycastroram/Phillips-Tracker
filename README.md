@@ -143,6 +143,17 @@ Period membership comes from the NetSuite export datasets under `data/exports/`
 folder), read by `backend/buy_book_periods.py`. There are no period tables yet, so
 swapping to tables later is a change to that one module.
 
+One dataset now carries every storefront: each row names its company in a
+`Company` column and a read keeps only the rows of the company it was asked
+for, so Phillips, Infinium, Freixenet Mionetto and good2grow all read the same
+two files. A storefront with no rows gets no periods — it is never shown
+another company's book. Rows with no `Company` column are Phillips's, the shape
+the first dataset shipped in.
+
+Only the newest file in each folder is read, by name, and two datasets cannot
+merge. Name a dataset with the date it was exported (`20261201-per-company-items.csv`)
+so the next one sorts after it, and delete the file it replaces.
+
 - `GET /api/public/buy-book/periods?company=<slug>` lists that storefront's
   periods, newest first, each with its id, name, dates and item count. A period
   with no members is listed but never opens a link by default.
