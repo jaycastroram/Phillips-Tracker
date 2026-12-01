@@ -194,15 +194,6 @@ export function BuyBookReviewPage({
     if (unused) changeStack([...stack, unused.field])
   }
 
-  function moveRow(index: number, direction: -1 | 1) {
-    const target = index + direction
-    if (target < 0 || target >= stack.length) return
-    const next = [...stack]
-    const [moved] = next.splice(index, 1)
-    next.splice(target, 0, moved)
-    changeStack(next)
-  }
-
   function dropRow(from: number, to: number) {
     if (from === to) return
     const next = [...stack]
@@ -441,24 +432,6 @@ export function BuyBookReviewPage({
                   onClick={() => removeRow(index)}
                 >
                   ×
-                </button>
-                <button
-                  type="button"
-                  className="bb-doc-move"
-                  aria-label={`Move grouping row ${index + 1} up`}
-                  disabled={index === 0}
-                  onClick={() => moveRow(index, -1)}
-                >
-                  ↑
-                </button>
-                <button
-                  type="button"
-                  className="bb-doc-move"
-                  aria-label={`Move grouping row ${index + 1} down`}
-                  disabled={index === stack.length - 1}
-                  onClick={() => moveRow(index, 1)}
-                >
-                  ↓
                 </button>
               </li>
             ))}
