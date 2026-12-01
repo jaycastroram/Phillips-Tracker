@@ -187,20 +187,30 @@ def login(client: TestClient, email: str, password: str) -> dict[str, str]:
 
 
 def render(client: TestClient, headers: dict[str, str] | None, payload: dict | None = None):
+    body = dict(payload or {})
+    if CURRENT_LAYERS is not None:
+        body["page_break_layers"] = CURRENT_LAYERS
+    if not any(key in body for key in ("item_ids", "buy_in_period", "period_id")):
+        body["item_ids"] = FIXTURE_ITEMS
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        response = client.post("/api/admin/buy-book/pdf", headers=headers or {}, json=payload or {})
+        response = client.post("/api/admin/buy-book/pdf", headers=headers or {}, json=body)
     return response, list(caught)
 
 
+# The stack the next render asks for. The PDF takes it from the request, the
+# same way the print page would; nothing is stored, so there is no layout row to
+# set up first.
+CURRENT_LAYERS: list[dict] | None = None
+
+# The fixture's own items. A book has to be named, and the layout sections below
+# are about layout, so they name the selection the fixture made.
+FIXTURE_ITEMS: list[int] = []
+
+
 def set_layers(client: TestClient, headers: dict[str, str], company_id: int, layers: list[dict]) -> None:
-    response = client.put(
-        "/api/admin/buy-book-layout",
-        headers=headers,
-        params={"company_id": company_id},
-        json={"filter_fields": ["brand", "channel", "product_type"], "page_break_layers": layers, "items": []},
-    )
-    assert response.status_code == 200, response.text
+    global CURRENT_LAYERS
+    CURRENT_LAYERS = layers
 
 
 def read_pdf(payload: bytes) -> PdfReader:
@@ -269,7 +279,7 @@ def audit_rows(conn, company_id: int) -> list[dict]:
 # Fixture
 # ---------------------------------------------------------------------------
 
-def build_fixture(conn, base_url: str) -> tuple[int, int]:
+def build_fixture(conn, base_url: str) -> tuple[int, int, list[int]]:
     purge(conn)
     company_id = insert(
         conn,
@@ -304,6 +314,7 @@ def build_fixture(conn, base_url: str) -> tuple[int, int]:
         ),
         "survey_periods",
     )
+    item_ids: list[int] = []
     for index, (brand, name) in enumerate(zip(BRANDS, NAMES), start=1):
         if index == 1:
             image_url = f"{base_url}/image-a.png"
@@ -319,21 +330,23 @@ def build_fixture(conn, base_url: str) -> tuple[int, int]:
             if name.startswith("Tito's —")
             else f"Catalog description for {name}."
         )
-        insert(
-            conn,
-            """
-            INSERT INTO survey_items (
-                company_id, item_name, brand, channel, product_type, key_program,
-                item_description, uom, price, image_url, image_display_size, image_fit,
-                is_active, in_survey, in_buy_book, survey_sort_order, buy_book_sort_order, sort_order
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                company_id, name, brand, "On Premise", "Displays", program,
-                description, "12/750ml", "$24.99", image_url, "medium", "contain",
-                True, 1, 1, index, index, index,
-            ),
-            "survey_items",
+        item_ids.append(
+            insert(
+                conn,
+                """
+                INSERT INTO survey_items (
+                    company_id, item_name, brand, channel, product_type, key_program,
+                    item_description, uom, price, image_url, image_display_size, image_fit,
+                    is_active, in_survey, in_buy_book, survey_sort_order, buy_book_sort_order, sort_order
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    company_id, name, brand, "On Premise", "Displays", program,
+                    description, "12/750ml", "$24.99", image_url, "medium", "contain",
+                    True, 1, 1, index, index, index,
+                ),
+                "survey_items",
+            )
         )
     for email, name, role in (
         (ADMIN_EMAIL, "Dana Ruiz", "admin"),
@@ -345,7 +358,7 @@ def build_fixture(conn, base_url: str) -> tuple[int, int]:
             (email, name, hash_password(PASSWORD), role, True, company_id),
             "users",
         )
-    return company_id, period_id
+    return company_id, period_id, item_ids
 
 
 def restore_brands(conn, company_id: int) -> None:
@@ -369,7 +382,8 @@ def main() -> None:
     db_file = os.environ.get("SMARTBUY_DB_PATH", "")
 
     with connect() as conn:
-        company_id, period_id = build_fixture(conn, base_url)
+        company_id, period_id, item_ids = build_fixture(conn, base_url)
+    FIXTURE_ITEMS.extend(item_ids)
     headers = login(client, ADMIN_EMAIL, PASSWORD)
     editor_headers = login(client, EDITOR_EMAIL, PASSWORD)
 
@@ -618,6 +632,16 @@ def main() -> None:
         check("unknown period is 404", unknown_period.status_code == 404, unknown_period.status_code)
         unknown_company, _ = render(client, headers, {"company_id": 999999})
         check("unknown company is 404", unknown_company.status_code == 404, unknown_company.status_code)
+
+        # A book has to be named: the company's whole active catalog can be
+        # thousands of items, and rendering it unchunked is the defect this
+        # guard closes. These call the route directly - render() fills in the
+        # fixture selection when the payload names nothing.
+        unbounded = client.post("/api/admin/buy-book/pdf", headers=headers, json={})
+        check("no period and no selection is 400", unbounded.status_code == 400, unbounded.status_code)
+        check("the refusal says what to send", "period" in unbounded.text.lower(), unbounded.text[:120])
+        cover_only = client.post("/api/admin/buy-book/pdf", headers=headers, json={"period_id": period_id})
+        check("a stored period with no export items is 400", cover_only.status_code == 400, cover_only.status_code)
 
         print("\n11. Two renders in a row agree")
         first_response, _ = render(client, headers)

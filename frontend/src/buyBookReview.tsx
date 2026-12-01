@@ -1,6 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
 import type { BuyBookPeriod, SurveyItem } from './types'
-import { escapePrintValue } from './utils'
 import {
   BOOK_FACET_FIELDS,
   DEFAULT_GROUPING,
@@ -9,10 +8,10 @@ import {
   facetOptions,
   matchesSearch,
   paginate,
+  printPages as buildPrintPages,
   type BookFacetField,
   type BookFilters,
   type BookHeader,
-  type BookRow,
   type PageBreakField,
 } from './buyBookGrouping'
 import './buyBookReview.css'
@@ -204,6 +203,20 @@ export function BuyBookReviewPage({
   const safePage = Math.min(pageIndex, Math.max(pages.length - 1, 0))
   const currentPageRows = pages[safePage] ?? []
 
+  /*
+   * Print uses the same book the screen shows, packed onto landscape sheets by
+   * `buildPrintPages`. The Print button narrows it to the ticked items; Ctrl+P
+   * without a selection prints everything the filters show.
+   */
+  const printSheets = useMemo(() => {
+    const source =
+      selectedSurveyItemIds.length > 0
+        ? surveyItems.filter((item) => selectedSurveyItemIds.includes(item.id))
+        : filteredItems
+    return buildPrintPages(buildBook(surveyItems, source, stack, breakField), breakField)
+  }, [selectedSurveyItemIds, surveyItems, filteredItems, stack, breakField])
+  const printCount = printSheets.reduce((total, sheet) => total + sheet.rows.length, 0)
+
   useEffect(() => {
     setPageIndex(0)
   }, [filters, surveyQuery, stack, breakField])
@@ -259,97 +272,8 @@ export function BuyBookReviewPage({
   }
 
   function printSelection() {
-    const selected = surveyItems.filter((item) => selectedSurveyItemIds.includes(item.id))
-    if (selected.length === 0) return
-    const printRows = buildBook(surveyItems, selected, stack, breakField)
-    const printPages = paginate(printRows, breakField)
-    const origin = window.location.origin
-
-    const block = (row: BookRow) => {
-      const item = row.item
-      const price = priceLabel(item.price)
-      const rawPicture = String(item.image_url || '').trim()
-      const picture = /^https?:/i.test(rawPicture)
-        ? rawPicture
-        : rawPicture.startsWith('/')
-          ? `${origin}${rawPicture}`
-          : rawPicture
-            ? `${origin}/${rawPicture}`
-            : ''
-      return `
-        <article class="card">
-          <div class="pic">${picture ? `<img src="${escapePrintValue(picture)}" alt="">` : '<span class="mono">No image</span>'}</div>
-          <h4>${escapePrintValue(itemTitle(item))}</h4>
-          ${item.netsuite_item_number ? `<p class="num">${escapePrintValue(item.netsuite_item_number)}</p>` : ''}
-          ${price ? `<p class="price">${escapePrintValue(price)}</p>` : ''}
-          ${item.item_description ? `<p class="desc">${escapePrintValue(item.item_description)}</p>` : ''}
-        </article>`
-    }
-
-    const pagesMarkup = printPages
-      .map(
-        (pageRows, index) => `
-        <section class="page${index > 0 ? ' break' : ''}">
-          ${pageRows
-            .map((row, position) => {
-              const headings = row.headers
-                .map(
-                  (header) =>
-                    `<p class="head head--${header.level}"><span>${escapePrintValue(facetLabelOf(header.field))}</span>${escapePrintValue(header.label)}</p>`,
-                )
-                .join('')
-              return `${headings}${position === pageRows.length - 1 ? '' : ''}${block(row)}`
-            })
-            .join('')}
-        </section>`,
-      )
-      .join('')
-
-    const period = surveyPeriods.find((entry) => entry.id === surveyPeriodId)
-    const frame = document.createElement('iframe')
-    frame.title = 'SmartBuy Buy Book'
-    Object.assign(frame.style, { position: 'fixed', right: '0', bottom: '0', width: '0', height: '0', border: '0' })
-    document.body.appendChild(frame)
-    const doc = frame.contentWindow?.document
-    if (!doc) {
-      frame.remove()
-      return
-    }
-    doc.open()
-    doc.write(`<!doctype html><html><head><title>Buy Book</title><style>
-      * { box-sizing: border-box; }
-      body { font-family: 'Work Sans', 'Segoe UI', sans-serif; color: #111; margin: 0; padding: 28px; }
-      .page { break-after: page; page-break-after: always; }
-      .page:last-child { break-after: auto; page-break-after: auto; }
-      .page.break { break-before: page; page-break-before: always; }
-      .cover { break-after: page; page-break-after: always; }
-      .head { margin: 0 0 4px; font-weight: 700; }
-      .head--0 { font-size: 24px; margin-top: 18px; text-transform: none; }
-      .head--1 { font-size: 16px; margin-top: 14px; }
-      .head--2 { font-size: 14px; margin-top: 10px; color: #444; }
-      .head span { display: inline-block; margin-right: 8px; font-size: 10px; letter-spacing: .12em; text-transform: uppercase; color: #888; }
-      .card { display: inline-block; vertical-align: top; width: 31%; margin: 6px 1%; page-break-inside: avoid; border: 1px solid #e5e5ea; border-radius: 10px; padding: 10px; }
-      .pic { height: 150px; display: flex; align-items: center; justify-content: center; background: #f6f6f8; border-radius: 6px; overflow: hidden; }
-      .pic img { max-width: 100%; max-height: 100%; object-fit: contain; }
-      .mono { color: #9a9aa2; font-size: 11px; }
-      h4 { font-size: 13px; margin: 8px 0 2px; }
-      .num { font-size: 9px; letter-spacing: .04em; color: #888; margin: 0 0 3px; }
-      .price { font-size: 12px; font-weight: 700; margin: 0 0 2px; }
-      .desc { font-size: 10px; line-height: 1.35; color: #666; margin: 0; }
-    </style></head><body>
-      <div class="cover">
-        <h1 style="font-size:26px;margin:0 0 2px;">Buy Book</h1>
-        <p style="margin:0 0 10px;font-size:12px;color:#666;">${escapePrintValue(period?.name ?? '')} · ${selected.length} item${selected.length === 1 ? '' : 's'} selected</p>
-      </div>
-      ${pagesMarkup}
-    </body></html>`)
-    doc.close()
-    frame.onload = () => undefined
-    window.setTimeout(() => {
-      frame.contentWindow?.focus()
-      frame.contentWindow?.print()
-      window.setTimeout(() => frame.remove(), 60000)
-    }, 350)
+    if (selectedSurveyItemIds.length === 0) return
+    window.print()
   }
 
   const selectedCount = selectedSurveyItemIds.length
@@ -655,33 +579,45 @@ export function BuyBookReviewPage({
         )}
       </section>
 
-      {/* Print only: the whole book, one section per screen page, so a browser
-          print (and the Print button's own document) break in the same places. */}
+      {/* Print only: landscape sheets packed by buildPrintPages, so Ctrl+P and
+          the Print button break in the same places as the fitting arithmetic. */}
       <div className="bb-print-book" aria-hidden="true">
         <section className="bb-print-cover">
           <h1>Buy Book</h1>
           <p>
-            {surveyPeriods.find((entry) => entry.id === surveyPeriodId)?.name ?? ''} · {surveyItems.length}{' '}
-            item{surveyItems.length === 1 ? '' : 's'}
+            {surveyPeriods.find((entry) => entry.id === surveyPeriodId)?.name ?? ''} · {printCount}{' '}
+            item{printCount === 1 ? '' : 's'}
           </p>
         </section>
-        {pages.map((pageRows, pageIndex) => (
-          <section className="bb-print-page" key={`print-${pageIndex}`}>
-            {pageRows.map((row) => (
-              <div className="bb-print-row" key={`print-${row.item.id}`}>
-                {row.headers.length > 0 ? <GroupHeadings headers={row.headers} /> : null}
-                <BookItemImage item={row.item} />
-                <div className="bb-item-copy">
-                  <h4>{itemTitle(row.item)}</h4>
-                  {row.item.netsuite_item_number && (
-                    <p className="bb-print-num">{row.item.netsuite_item_number}</p>
-                  )}
-                  {priceLabel(row.item.price) && <p className="bb-print-price">{priceLabel(row.item.price)}</p>}
-                  {row.item.item_description && (
-                    <p className="bb-print-desc">{row.item.item_description}</p>
-                  )}
+        {printSheets.map((sheet, pageIndex) => (
+          <section
+            className="bb-print-page"
+            key={`print-${sheet.rows[0]?.item.id ?? pageIndex}-${pageIndex}`}
+          >
+            {sheet.rows.map((row) => (
+              <Fragment key={`print-${row.item.id}`}>
+                {row.headers.map((header) => (
+                  <div
+                    className={`bb-print-head bb-print-head--${header.level}`}
+                    key={`${row.item.id}-${header.field}-${header.level}`}
+                  >
+                    {header.label}
+                  </div>
+                ))}
+                <div className="bb-print-row">
+                  <BookItemImage item={row.item} />
+                  <div className="bb-item-copy">
+                    <h4>{itemTitle(row.item)}</h4>
+                    {row.item.netsuite_item_number && (
+                      <p className="bb-print-num">{row.item.netsuite_item_number}</p>
+                    )}
+                    {priceLabel(row.item.price) && <p className="bb-print-price">{priceLabel(row.item.price)}</p>}
+                    {row.item.item_description && (
+                      <p className="bb-print-desc">{row.item.item_description}</p>
+                    )}
+                  </div>
                 </div>
-              </div>
+              </Fragment>
             ))}
           </section>
         ))}

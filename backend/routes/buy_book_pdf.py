@@ -12,13 +12,13 @@ import sqlite3
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response, status
 
 from buy_book_pdf import buy_book_filename, expected_page_count, render_buy_book_pdf
-from buy_book_periods import period_by_id
+from buy_book_periods import catalog_item_ids, default_period_id, list_periods, period_by_id
 from database import (
+    DEFAULT_BUY_BOOK_LAYERS,
     apply_buy_book_layers,
-    buy_book_page_break_layers,
     buy_book_pdf_rows,
     connect,
     execute,
@@ -31,10 +31,40 @@ from database import (
     survey_item_to_public,
     write_audit_log,
 )
-from models import BuyBookPdfRequest
-from routes.auth import require_admin
+from models import BuyBookLayer, BuyBookPdfRequest
+from routes.auth import get_current_user, require_admin
 
 router = APIRouter(prefix="/api/admin", tags=["buy-book"])
+
+
+MAX_PAGE_BREAK_LAYERS = 4
+
+
+def _requested_layers(request: BuyBookPdfRequest) -> list[dict[str, Any]]:
+    """The stack the request named, or the print page's own defaults.
+
+    A repeat is refused rather than silently dropped: dropping it would change
+    the book without telling the caller. An empty list is a real choice - one
+    page, no headings - so it is kept.
+    """
+    if request.page_break_layers is None:
+        return DEFAULT_BUY_BOOK_LAYERS
+    if len(request.page_break_layers) > MAX_PAGE_BREAK_LAYERS:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"A Buy Book has at most {MAX_PAGE_BREAK_LAYERS} layers.",
+        )
+    layers: list[dict[str, Any]] = []
+    owner: dict[str, int] = {}
+    for position, layer in enumerate(request.page_break_layers, start=1):
+        if layer.field in owner:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                f"{layer.field} is already used in layer {owner[layer.field]}; a facet can only be used once.",
+            )
+        owner[layer.field] = position
+        layers.append({"field": layer.field, "new_page": bool(layer.new_page)})
+    return layers
 
 
 def _export_period_cover(conn: Any, company_id: int, export_period: dict) -> dict:
@@ -61,6 +91,43 @@ def _export_period_cover(conn: Any, company_id: int, export_period: dict) -> dic
     }
 
 
+@router.get("/buy-book/periods")
+def list_buy_book_periods(
+    company_id: int | None = Query(default=None),
+    user: sqlite3.Row = Depends(get_current_user),
+) -> dict:
+    """The buy-in periods this company's PDF can be built from, newest first.
+
+    Same periods and the same item counts the public print page shows, so the
+    admin picker cannot name a book the reader's page would not draw.
+    """
+    company_id = resolve_scoped_company_id(user, company_id)
+    with connect() as conn:
+        company = fetch_company_by_id(conn, company_id)
+        if company is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Company not found")
+        known = catalog_item_ids(conn, company_id)
+    periods = list_periods(
+        str(row_value(company, "name", "") or ""),
+        str(row_value(company, "slug", "") or ""),
+        known,
+    )
+    return {
+        "periods": [
+            {
+                "id": period["id"],
+                "name": period["name"],
+                "starts_on": period.get("starts_on", ""),
+                "ends_on": period.get("ends_on", ""),
+                "item_count": period.get("item_count", 0),
+            }
+            for period in periods
+        ],
+        "selected_period_id": default_period_id(periods),
+        "no_period_data": not periods,
+    }
+
+
 @router.post("/buy-book/pdf")
 def create_buy_book_pdf(
     payload: BuyBookPdfRequest | None = Body(default=None),
@@ -68,8 +135,11 @@ def create_buy_book_pdf(
 ) -> Response:
     """Render the Buy Book as a PDF for the current admin.
 
-    No selection means the whole Buy Book (``in_buy_book``), because the admin
-    layout GET returns every active item and the filter belongs here.
+    A book is always named: a buy-in period from the exports (``buy_in_period``,
+    the same period the print page reads), a stored period whose export
+    membership exists, or an explicit selection. The whole catalog is not a
+    book - a company can hold thousands of items - so a request naming none of
+    them is refused rather than rendered unchunked.
     """
     request = payload or BuyBookPdfRequest()
     company_id = resolve_scoped_company_id(user, request.company_id)
@@ -115,26 +185,33 @@ def create_buy_book_pdf(
             # reads - not the whole catalog with a period name on the cover.
             rows = buy_book_pdf_period_rows(conn, company_id, str(export_period["id"]))
         elif request.period_id is not None:
-            # A stored period has no export membership of its own; try its
-            # name, and keep the whole book when the exports know no such period.
+            # A stored period has no membership of its own, so its name has to
+            # find one in the exports. Keeping the whole catalog here is what
+            # produced an unbounded book with a period's name on the cover.
             named = period_by_id(
                 str(row_value(period, "name", "") or ""),
                 str(row_value(company, "name", "") or ""),
                 str(row_value(company, "slug", "") or ""),
             )
-            rows = (
-                buy_book_pdf_period_rows(conn, company_id, str(named["id"]))
-                if named is not None and named.get("item_count")
-                else buy_book_pdf_rows(conn, company_id, None)
-            )
+            if named is None or not named.get("item_count"):
+                raise HTTPException(
+                    status.HTTP_400_BAD_REQUEST,
+                    "That period has no items in the exports; name a buy-in period or a selection.",
+                )
+            rows = buy_book_pdf_period_rows(conn, company_id, str(named["id"]))
         else:
-            rows = buy_book_pdf_rows(conn, company_id, None)
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "Name a buy-in period (or a selection); the whole catalog is not a book.",
+            )
         if not rows:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "Nothing selected")
 
         # Filter first, then run the derived pass on what is left: the book's
-        # order and breaks are the selection's, never the layout's unfiltered ones.
-        layers = buy_book_page_break_layers(conn, company_id)
+        # order and breaks are the stack this request names, or the print
+        # page's defaults - never a saved admin layout, so the download cannot
+        # diverge from the page a reader sees.
+        layers = _requested_layers(request)
         items = [survey_item_to_public(row, surface="buy-book") for row in rows]
         book_items = apply_buy_book_layers(items, layers)
         cover = resolve_buy_book_cover(company, period, user, admin_clock)
