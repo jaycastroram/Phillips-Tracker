@@ -1,8 +1,9 @@
 """The Tito's & LALO demo buy book: one shipped CSV, one self-contained page.
 
-The demo storefront shipped with a preloaded book of 77 items and that book was
-overwritten when the real catalog arrived. The page here brings it back, with
-the controls the book always had - search, brand / channel / product type
+The demo storefront shipped with a preloaded book of 77 rows - 19 products, each
+repeated once per note and sort slot - and that book was overwritten when the
+real catalog arrived. The page here brings it back, with the controls the book
+always had - search, brand / channel / product type
 narrowing, Include ticks, Select All, the item count, the pager and Print Buy
 Book (n) - and it is deliberately outside every other code path:
 
@@ -68,10 +69,16 @@ def _sort_key(row: dict[str, str], fallback: int) -> int:
 
 
 def load_items(path: Path | None = None) -> list[DemoItem]:
-    """Every item in the CSV, in file order.
+    """Every distinct product in the CSV, in file order.
 
     The file is read as UTF-8 with a BOM (it is an export from a spreadsheet);
     a row with no brand or no name is not an item and is skipped.
+
+    The shipped export lists the same product once per note and ``Sort`` slot -
+    77 rows for 19 products - and the book has no note to tell the copies apart,
+    so the later ones read as duplicates on the page. The first copy of each
+    brand + name is kept and the repeats are dropped here; the CSV itself is
+    shipped untouched.
     """
     source = path or csv_path()
     try:
@@ -83,11 +90,15 @@ def load_items(path: Path | None = None) -> list[DemoItem]:
         raise DemoBuyBookUnavailable(f"cannot read the demo buy book at {source}") from exc
 
     items: list[DemoItem] = []
+    seen: set[tuple[str, str]] = set()
     for index, row in enumerate(rows):
         brand = (row.get("Brand") or "").strip()
         name = (row.get("Name") or "").strip()
         if not brand or not name:
             continue
+        if (brand, name) in seen:
+            continue
+        seen.add((brand, name))
         items.append(
             DemoItem(
                 sort=_sort_key(row, index),

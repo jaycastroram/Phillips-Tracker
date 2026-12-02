@@ -15,8 +15,10 @@ What it proves:
 
 1.  the route answers 200 for an anonymous request, as one self-contained
     document with no external script, stylesheet or font
-2.  the payload holds every row of the shipped CSV - 77 items, 33 Tito's and
-    44 LALO - in reading order, each with brand, name, image, channel and type
+2.  the payload holds every distinct product in the shipped CSV once - 19 items,
+    8 Tito's and 11 LALO - in reading order, though the file repeats each of
+    them once per note and sort slot (77 rows), each with brand, name, image,
+    channel and type, and no product twice
 3.  the toolbar the book always had is there: search, brand, channel and
     product type, Reset Search, Select All, Print Buy Book (n)
 4.  there is no price, no period control, no server call and no form POST
@@ -53,8 +55,12 @@ from config import DEMO_BUYBOOK_CSV  # noqa: E402
 
 ROUTE = "/demo/tito-lalo/buybook"
 BRAND_ORDER = ["Tito's", "LALO"]
-EXPECTED_TOTAL = 77
-EXPECTED_BRANDS = {"Tito's": 33, "LALO": 44}
+# The page shows one tile per product; the shipped file lists each product once
+# per note and sort slot, so its 77 rows collapse to these 19 products.
+EXPECTED_TOTAL = 19
+EXPECTED_BRANDS = {"Tito's": 8, "LALO": 11}
+CSV_TOTAL = 77
+CSV_BRANDS = {"Tito's": 33, "LALO": 44}
 
 FAILURES: list[str] = []
 
@@ -90,7 +96,12 @@ def main() -> None:
     csv_items = [
         (row["Brand"].strip(), row["Name"].strip()) for row in rows
     ]
-    expected_order = [name for brand in BRAND_ORDER for b, name in csv_items if b == brand]
+    # First occurrence of each product, which is the copy the page keeps.
+    distinct: list[tuple[str, str]] = []
+    for pair in csv_items:
+        if pair not in distinct:
+            distinct.append(pair)
+    expected_order = [name for brand in BRAND_ORDER for b, name in distinct if b == brand]
 
     client = TestClient(app)
 
@@ -108,12 +119,17 @@ def main() -> None:
     # -- 2. every shipped row, in reading order ----------------------------
     items = payload_of(body)
     names = [item["name"] for item in items]
-    check(f"the payload holds all {EXPECTED_TOTAL} items", len(items) == EXPECTED_TOTAL, len(items))
-    check("the CSV itself holds 77 items", len(rows) == EXPECTED_TOTAL, len(rows))
-    per_brand = {brand: sum(1 for b, _ in csv_items if b == brand) for brand in EXPECTED_BRANDS}
-    check("33 Tito's and 44 LALO in the CSV", per_brand == EXPECTED_BRANDS, per_brand)
-    check("every CSV item appears once", sorted(names) == sorted(name for _, name in csv_items),
-          sorted(set(names) ^ {name for _, name in csv_items})[:5])
+    check(f"the payload holds one tile per product - {EXPECTED_TOTAL}",
+          len(items) == EXPECTED_TOTAL, len(items))
+    check(f"the CSV itself still holds {CSV_TOTAL} rows", len(rows) == CSV_TOTAL, len(rows))
+    per_csv = {brand: sum(1 for b, _ in csv_items if b == brand) for brand in CSV_BRANDS}
+    check("the CSV's 33 Tito's and 44 LALO rows", per_csv == CSV_BRANDS, per_csv)
+    per_brand = {brand: sum(1 for b, _ in distinct if b == brand) for brand in EXPECTED_BRANDS}
+    check("which are 8 Tito's and 11 LALO products", per_brand == EXPECTED_BRANDS, per_brand)
+    check("no product appears twice", len(names) == len(set(names)),
+          [name for name in set(names) if names.count(name) > 1][:5])
+    check("every product in the CSV is shown", sorted(names) == sorted(name for _, name in distinct),
+          sorted(set(names) ^ {name for _, name in distinct})[:5])
     check("items keep the file's order inside each brand", names == expected_order,
           [(a, b) for a, b in zip(names, expected_order) if a != b][:3])
     check("every item carries its five fields", all(
