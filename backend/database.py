@@ -252,6 +252,11 @@ def sheet_status_to_public(row: sqlite3.Row) -> dict:
 
 def survey_item_to_public(row: sqlite3.Row, *, surface: str | None = None) -> dict:
     buy_book_sort_order = _row_get(row, "buy_book_sort_order", 0) or 0
+    # The buy-in line's own order number, carried from the item export. 0 means
+    # the line states none, and the book falls back to the printed name.
+    from buy_book_sort import multi_order_number
+
+    multi_order_sort = multi_order_number(_row_get(row, "multi_order_sort", 0))
     buy_book_page_break = bool(_row_get(row, "buy_book_page_break_before", 0))
     page_break_before = bool(row["page_break_before"])
     survey_sort_order = row["survey_sort_order"]
@@ -284,6 +289,7 @@ def survey_item_to_public(row: sqlite3.Row, *, surface: str | None = None) -> di
         "in_buy_book": bool(row["in_buy_book"]),
         "survey_sort_order": survey_sort_order,
         "buy_book_sort_order": buy_book_sort_order,
+        "multi_order_sort": multi_order_sort,
         "response_width": row["response_width"] or DEFAULT_RESPONSE_WIDTH,
         "page_break_before": page_break_before,
         "buy_book_page_break_before": buy_book_page_break,
@@ -803,14 +809,13 @@ def normalize_buy_book_group_by(value: str | None) -> str:
 # whenever its value changes; an unticked layer still groups and sorts, it just
 # does not force a break.
 
-# The print page's own defaults: Brand -> Channel -> Product Type, sorted in
-# that order, with no page break. The book and its PDF read these and never a
-# stored layout row, so the retired Buy Book Layout screen cannot change what a
-# reader gets.
+# The print page's own default: Brand alone, no page break. A reader opens one
+# brand block at a time and the size ladders inside it read in order; the page
+# still lets them add Channel, Product Type or Key Program in any order. The
+# book and its PDF read these and never a stored layout row, so the retired Buy
+# Book Layout screen cannot change what a reader gets.
 DEFAULT_BUY_BOOK_LAYERS: list[dict[str, Any]] = [
     {"field": "brand", "new_page": False},
-    {"field": "channel", "new_page": False},
-    {"field": "product_type", "new_page": False},
 ]
 
 
@@ -851,15 +856,25 @@ def _layer_order(items: list[dict[str, Any]], layers: list[dict[str, Any]]) -> t
 
 
 def apply_buy_book_layers(items: list[dict[str, Any]], layers: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Sort by the layer stack and derive the page breaks it implies.
+    """Sort by the book's own order, then the layer stack, and derive the breaks.
+
+    The within-group order is ``buy_book_sort.book_sort_key``: a buy-in line's
+    Multi-Order Sort first, then the printed name (natural and size-aware). It
+    is applied before the facet ranking so a value's first appearance — and
+    therefore the group order — comes from that same sequence. Sorting here,
+    rather than trusting the caller's row order, is what keeps the page payload
+    and the PDF byte-for-byte in step.
 
     Each item carries ``group_headers``: one heading per layer from the first
     layer whose value changed, so the renderer draws nested group headings
     without re-deriving them. ``page_break_before`` becomes derived rather than
     stored - true only when a layer with ``new_page`` changed above it. A blank
     facet sorts last inside its parent and forms its own group. With no layers
-    the book keeps catalog order and starts no pages.
+    the book keeps the sort order and starts no pages.
     """
+    from buy_book_sort import sort_book_items
+
+    items = sort_book_items(items)
     if not layers:
         plain: list[dict[str, Any]] = []
         for item in items:
@@ -1590,7 +1605,7 @@ def buy_book_pdf_rows(conn: Any, company_id: int, item_ids: list[int]) -> list[A
         f"""
         SELECT * FROM survey_items
         WHERE company_id = ? AND is_active = ? AND id IN ({placeholders})
-        ORDER BY buy_book_sort_order ASC, sort_order ASC, id ASC
+        ORDER BY id ASC
         """,
         (company_id, True, *ids),
     ).fetchall()

@@ -99,6 +99,8 @@ export type SurveyItem = {
   in_buy_book: boolean
   survey_sort_order: number
   buy_book_sort_order?: number
+  /** The buy-in line's own order number; 0/absent means the line states none. */
+  multi_order_sort?: number
   response_width: number
   page_break_before: boolean
   buy_book_page_break_before?: boolean

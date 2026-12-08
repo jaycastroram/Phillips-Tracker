@@ -241,8 +241,8 @@ class BuyBookPdfRequest(BaseModel):
     # items; period_id still decides the stored cover when both are given.
     buy_in_period: str | None = None
     item_ids: list[int] | None = None
-    # The stack the print page is showing. Blank means its own defaults
-    # (Brand -> Channel -> Product Type, no page break), never a saved layout.
+    # The stack the print page is showing. Blank means its own default
+    # (Brand alone, no page break), never a saved layout.
     page_break_layers: list[BuyBookLayer] | None = None
     # A clock hint, not cover content: the browser sends
     # -Date.getTimezoneOffset(), so a book built at 8 PM in New York prints

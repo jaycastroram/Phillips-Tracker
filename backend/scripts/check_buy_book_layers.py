@@ -9,11 +9,11 @@ Runs against the app's configured database and a temporary client.
 What it proves:
 
 1. the admin layout route is gone (GET and PUT both 404)
-2. the public book carries the print page's default stack: Brand -> Channel ->
-   Product Type, no page break, and the default filters
+2. the public book carries the print page's default stack: Brand alone, no
+   page break, and the default filters
 3. a stored layout row cannot change the book: the payload and the item order
    are identical before and after writing a hostile one straight into the table
-4. the default stack keeps the catalog's order inside each group, blanks last,
+4. the default stack keeps the book's order inside each group, blanks last,
    and derives the headings a page draws
 5. the admin catalog list (what operations still needs) returns the items with
    their NetSuite flags
@@ -138,7 +138,7 @@ def main() -> None:
         check("public book 200", book.status_code == 200, book.status_code)
         body = book.json()
         check(
-            "default stack: brand -> channel -> product type, no break",
+            "default stack: brand alone, no break",
             body.get("page_break_layers") == DEFAULT_BUY_BOOK_LAYERS,
             body.get("page_break_layers"),
         )
@@ -187,7 +187,7 @@ def main() -> None:
             "order changed",
         )
 
-        print("\n4. The default stack keeps catalog order and derives headings")
+        print("\n4. The default stack keeps the book's order and derives headings")
         with connect() as conn:
             rows = [row for row in execute(
                 conn,
@@ -206,7 +206,7 @@ def main() -> None:
         check("the default stack starts no page", not any(item["page_break_before"] for item in mine), "")
         check(
             "the first item names its whole path",
-            [header["level"] for header in mine[0]["group_headers"]] == [0, 1, 2],
+            [header["level"] for header in mine[0]["group_headers"]] == [0],
             mine[0]["group_headers"],
         )
         check(

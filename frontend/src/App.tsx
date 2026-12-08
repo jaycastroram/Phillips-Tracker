@@ -446,7 +446,8 @@ function App() {
   }
 
   if (isPublicBuyBookPath) {
-    return <BuyBookReviewPage companyName={publicBrandProps.companyName} surveyItems={surveyItems}
+    return <BuyBookReviewPage companyName={publicBrandProps.companyName} companySlug={companySlug}
+      surveyItems={surveyItems}
       surveyLoading={surveyLoading} surveyError={surveyError}
       surveyQuery={surveyQuery} selectedSurveyItemIds={selectedSurveyItemIds}
       setSurveyQuery={setSurveyQuery} setSelectedSurveyItemIds={setSelectedSurveyItemIds}

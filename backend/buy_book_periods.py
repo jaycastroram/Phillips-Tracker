@@ -27,6 +27,7 @@ NetSuite saved search can be uploaded as exported.
     buy in period id / buyin period id
     price / buy in item price              optional; the price the book prints
     description / buy in item description  optional; its HTML tags are stripped
+    multi order sort / multiordersort      optional; the buy-in line's own order
 
 The item column is whatever that export calls the item: a saved search's "Item
 ID" is the SKU (``3184_58212``), while some exports carry the internal id
@@ -89,6 +90,11 @@ ITEM_DESCRIPTION_COLUMNS = ("buyinitemdescription", "buy in item description", "
                             "description")
 ITEM_PERIOD_COLUMNS = ("period", "buy in period", "buyin period", "periodid", "period id",
                        "buy in period id", "buyin period id", "periodname", "period name")
+# The buy-in line's own sequence number, joined onto the item export from the
+# buy-in list. It is the book's first sort key; the catalog's account-wide
+# ``sort_order`` is never read.
+ITEM_MULTI_ORDER_COLUMNS = ("multiordersort", "multi order sort", "multiordersortnumber",
+                            "multi order sort number")
 
 
 # A description is HTML in NetSuite ("<p>Brand: Item</p><ul><li>Size: ...") and
@@ -390,12 +396,14 @@ def _period_keys(period_id: str,
 def period_item_details(period_id: str,
                         company_name: str = DEFAULT_COMPANY_NAME,
                         company_slug: str = DEFAULT_COMPANY_SLUG) -> dict[str, dict[str, str]]:
-    """The name, price and description the period itself states, by item id.
+    """The name, price, description and Multi-Order Sort the period states, by item id.
 
     A buy-in item list carries the wording the owner wants printed, which the
     catalog's own name and description may not match. Only non-empty values are
     kept, so an export without them changes nothing; the first row that states
-    one wins.
+    one wins. The Multi-Order Sort is per buy-in line, which is why it rides
+    this export: a new period starts from names, never from another period's
+    numbers.
     """
     wanted = _period_keys(period_id, company_name, company_slug)
     details: dict[str, dict[str, str]] = {}
@@ -407,16 +415,21 @@ def period_item_details(period_id: str,
         name = plain_text(row.pick(ITEM_NAME_COLUMNS))
         price = printed_price(row.pick(ITEM_PRICE_COLUMNS))
         description = plain_text(row.pick(ITEM_DESCRIPTION_COLUMNS))
-        if not name and not price and not description:
+        multi_order_sort = row.pick(ITEM_MULTI_ORDER_COLUMNS)
+        if not name and not price and not description and not multi_order_sort:
             continue
         for item_id in _row_item_ids(row):
-            entry = details.setdefault(item_id, {"name": "", "price": "", "item_description": ""})
+            entry = details.setdefault(
+                item_id, {"name": "", "price": "", "item_description": "", "multi_order_sort": ""}
+            )
             if name and not entry["name"]:
                 entry["name"] = name
             if price and not entry["price"]:
                 entry["price"] = price
             if description and not entry["item_description"]:
                 entry["item_description"] = description
+            if multi_order_sort and not entry["multi_order_sort"]:
+                entry["multi_order_sort"] = multi_order_sort
     return details
 
 
@@ -502,6 +515,10 @@ def period_item_rows(conn: Any, company_id: int, period_id: str, *,
             member["price"] = stated["price"]
         if stated.get("item_description"):
             member["item_description"] = stated["item_description"]
+        member["multi_order_sort"] = stated.get("multi_order_sort", "")
         members.append(member)
-    members.sort(key=lambda row: (row["buy_book_sort_order"] or 0, row["sort_order"] or 0, row["id"]))
-    return members
+    # The book's own order, never the catalog's account-wide sort_order. A
+    # member whose line states no number sorts by its printed name.
+    from buy_book_sort import sort_book_items  # local: keep this module importable alone
+
+    return sort_book_items(members)

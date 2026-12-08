@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import type { BuyBookPeriod, SurveyItem } from './types'
 import {
   BOOK_FACET_FIELDS,
@@ -12,10 +12,13 @@ import {
   type BookFilters,
   type PageBreakField,
 } from './buyBookGrouping'
+import { readBuyBookPrefs, writeBuyBookPrefs } from './buyBookPrefs'
 import './buyBookReview.css'
 
 type Props = {
   companyName?: string
+  /** The storefront the page belongs to; the arrangement is remembered per one. */
+  companySlug?: string
   surveyItems: SurveyItem[]
   surveyLoading: boolean
   surveyError: string
@@ -121,6 +124,7 @@ function BookItemImage({ item }: { item: SurveyItem }) {
  */
 export function BuyBookReviewPage({
   companyName,
+  companySlug,
   surveyItems,
   surveyLoading,
   surveyError,
@@ -135,11 +139,35 @@ export function BuyBookReviewPage({
   onSurveyPeriodChange,
   surveyMessage,
 }: Props) {
+  // The arrangement is the reader's, not the book's: it lives in this browser,
+  // per storefront, and never touches the server. The search box is not part
+  // of it. Read once, before the first paint, so the opening layout is the
+  // remembered one and not a default flash.
+  const prefsScope = companySlug || 'default'
+  const [storedPrefs] = useState(() => readBuyBookPrefs(prefsScope))
   const [filters, setFilters] = useState<BookFilters>({ brand: '', channel: '', productType: '' })
-  const [stack, setStack] = useState<BookFacetField[]>(DEFAULT_STACK)
-  const [breakField, setBreakField] = useState<PageBreakField>('')
+  const [stack, setStack] = useState<BookFacetField[]>(storedPrefs ? storedPrefs.stack : DEFAULT_STACK)
+  const [breakField, setBreakField] = useState<PageBreakField>(storedPrefs ? storedPrefs.breakField : '')
   const [dragIndex, setDragIndex] = useState<number | null>(null)
   const [dropIndex, setDropIndex] = useState<number | null>(null)
+  const periodChecked = useRef(false)
+
+  // The period is owned by the app (it drives the fetch), so the remembered one
+  // is replayed once the period list is known and only when it still exists.
+  useEffect(() => {
+    if (periodChecked.current || surveyPeriods.length === 0) return
+    periodChecked.current = true
+    if (!storedPrefs?.periodId || storedPrefs.periodId === surveyPeriodId) return
+    if (!surveyPeriods.some((period) => period.id === storedPrefs.periodId)) return
+    onSurveyPeriodChange(storedPrefs.periodId)
+  }, [surveyPeriods, surveyPeriodId, storedPrefs, onSurveyPeriodChange])
+
+  // Save the arrangement as it changes. A period is only written once the
+  // period list exists, so a first paint cannot clobber the remembered one.
+  useEffect(() => {
+    if (!periodChecked.current || !surveyPeriodId) return
+    writeBuyBookPrefs(prefsScope, { stack, breakField, periodId: surveyPeriodId })
+  }, [prefsScope, stack, breakField, surveyPeriodId, surveyPeriods])
 
   useEffect(() => {
     // A new period is a new book: the old period's filters would hide items

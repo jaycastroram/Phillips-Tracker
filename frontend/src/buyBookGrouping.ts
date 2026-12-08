@@ -16,11 +16,8 @@ export const BOOK_FACET_FIELDS: { field: BookFacetField; label: string }[] = [
   { field: 'key_program', label: 'Key Program' },
 ]
 
-export const DEFAULT_GROUPING: GroupingRow[] = [
-  { field: 'brand' },
-  { field: 'channel' },
-  { field: 'product_type' },
-]
+/** The book opens grouped by Brand alone; the reader may add more rows. */
+export const DEFAULT_GROUPING: GroupingRow[] = [{ field: 'brand' }]
 
 export type BookFilters = {
   brand: string
@@ -127,39 +124,101 @@ function rankValues(periodItems: SurveyItem[], field: BookFacetField) {
   return { ranks, labels }
 }
 
-/**
- * The item's own place in the catalog: the Buy In's Multi-Order Sort, which
- * the item table keeps in ``sort_order``. 0 means the item has none.
- */
-function multiOrderSort(item: SurveyItem) {
-  const value = Number(item.sort_order)
-  return Number.isFinite(value) && value > 0 ? value : 0
+/* ---------------------------------------------------------------------------
+   The order inside a group.
+
+   The catalog record's ``sort_order`` is one account-wide number per item and
+   interleaves brands, so it is never read here. A buy-in line's
+   ``multi_order_sort`` (carried from the period's item export) wins; an item
+   without one sorts by its printed name. This is the browser half of
+   ``backend/buy_book_sort.py`` and must stay identical to it.
+   --------------------------------------------------------------------------- */
+
+const SIZE_RANK: Record<string, number> = {
+  xs: 0, s: 1, m: 2, l: 3, xl: 4, '2xl': 5, '3xl': 6, '4xl': 7, '5xl': 8, '6xl': 9,
 }
 
-/** The name the book prints, folded for comparison so case never reorders it. */
-function sortName(item: SurveyItem) {
-  return (String(item.item_name || '').trim() || String(item.netsuite_item_number || '').trim() || `#${item.id}`)
+type NaturalPart = [0, number] | [1, string]
+
+/** Case, spacing and punctuation folded away, the way the name is compared. */
+export function foldName(value: string): string {
+  return String(value || '')
     .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+}
+
+/** Digit runs compare as numbers, words as text; a number sorts before a word. */
+function naturalKey(text: string): NaturalPart[] {
+  const parts: NaturalPart[] = []
+  for (const chunk of text.match(/\d+|\D+/g) ?? []) {
+    parts.push(/^\d+$/.test(chunk) ? [0, Number(chunk)] : [1, chunk])
+  }
+  return parts
+}
+
+function compareNatural(first: NaturalPart[], second: NaturalPart[]): number {
+  const length = Math.min(first.length, second.length)
+  for (let index = 0; index < length; index += 1) {
+    const [firstKind, firstValue] = first[index]
+    const [secondKind, secondValue] = second[index]
+    if (firstKind !== secondKind) return firstKind - secondKind
+    if (firstKind === 0) {
+      const diff = (firstValue as number) - (secondValue as number)
+      if (diff !== 0) return diff
+    } else if (firstValue !== secondValue) {
+      return (firstValue as string) < (secondValue as string) ? -1 : 1
+    }
+  }
+  return first.length - second.length
+}
+
+/** The name without a trailing size token, and that token's ladder rank. */
+function splitSize(folded: string): { base: string; size: number } {
+  const tokens = folded.split(' ').filter(Boolean)
+  const last = tokens[tokens.length - 1]
+  if (last && Object.prototype.hasOwnProperty.call(SIZE_RANK, last)) {
+    return { base: tokens.slice(0, -1).join(' '), size: SIZE_RANK[last] }
+  }
+  return { base: folded, size: 0 }
+}
+
+function multiOrderNumber(value: unknown): number {
+  const number = Number(String(value ?? '').trim())
+  return Number.isFinite(number) && number > 0 ? Math.trunc(number) : 0
+}
+
+/** The title the book prints: the item name, else the NetSuite item number. */
+function printedName(item: SurveyItem): string {
+  return String(item.item_name || '').trim() || String(item.netsuite_item_number || '').trim()
 }
 
 /**
- * The order inside the innermost group. Items with a Multi-Order Sort come
- * first, in that order; the rest follow by name. The catalog's own sequence is
- * never the last word - it shifts with any change to the period, so two items
- * with the same facets and the same (or no) sort would swap places.
+ * The total order inside a group: a Multi-Order Sort first (ascending), then
+ * everything without one by natural, size-aware name, then the item number and
+ * the row id.
  */
-function compareItems(first: SurveyItem, second: SurveyItem) {
-  const firstSort = multiOrderSort(first)
-  const secondSort = multiOrderSort(second)
-  if (firstSort !== secondSort) {
-    if (firstSort === 0) return 1
-    if (secondSort === 0) return -1
-    return firstSort - secondSort
+export function compareBookItems(first: SurveyItem, second: SurveyItem): number {
+  const firstOrder = multiOrderNumber(first.multi_order_sort)
+  const secondOrder = multiOrderNumber(second.multi_order_sort)
+  if (firstOrder !== secondOrder) {
+    if (firstOrder === 0) return 1
+    if (secondOrder === 0) return -1
+    return firstOrder - secondOrder
   }
-  const byName = sortName(first).localeCompare(sortName(second), undefined, { numeric: true })
-  if (byName !== 0) return byName
-  // Same facets, same sort, same name: only then may the row's own id decide,
-  // which is stable and says nothing about catalog order.
+  const firstName = foldName(printedName(first))
+  const secondName = foldName(printedName(second))
+  if (!firstName !== !secondName) return firstName ? -1 : 1
+  if (firstName && secondName) {
+    const firstSize = splitSize(firstName)
+    const secondSize = splitSize(secondName)
+    const byName = compareNatural(naturalKey(firstSize.base), naturalKey(secondSize.base))
+    if (byName !== 0) return byName
+    if (firstSize.size !== secondSize.size) return firstSize.size - secondSize.size
+  }
+  const byNumber = compareNatural(naturalKey(foldName(String(first.netsuite_item_number || ''))),
+    naturalKey(foldName(String(second.netsuite_item_number || ''))))
+  if (byNumber !== 0) return byNumber
   return first.id - second.id
 }
 
@@ -167,11 +226,12 @@ function compareItems(first: SurveyItem, second: SurveyItem) {
  * Order the period's items by the stack, and derive the headings and page
  * breaks the book draws.
  *
- * The stack decides display order only: the first row sorts first, the next
- * sorts inside it. Values keep the period's original sequence (the buy-in's
- * own order), never alphabetical. Page breaks are their own control: a page
- * starts whenever the chosen facet's value changes, whether or not the stack
- * also groups by it.
+ * The within-group order is ``compareBookItems``; the facet ranking is taken
+ * from that same order, so a brand block opens where its first item sits in
+ * the book's sequence rather than where the account-wide catalog put it. The
+ * stack decides display order only: the first row sorts first, the next sorts
+ * inside it. Page breaks are their own control: a page starts whenever the
+ * chosen facet's value changes, whether or not the stack also groups by it.
  */
 export function buildBook(
   periodItems: SurveyItem[],
@@ -179,12 +239,13 @@ export function buildBook(
   stack: BookFacetField[],
   breakField: PageBreakField,
 ): BookRow[] {
+  const bookOrder = [...periodItems].sort(compareBookItems)
   const ranks = new Map<BookFacetField, ReturnType<typeof rankValues>>()
   for (const field of stack) {
-    if (!ranks.has(field)) ranks.set(field, rankValues(periodItems, field))
+    if (!ranks.has(field)) ranks.set(field, rankValues(bookOrder, field))
   }
   if (breakField && !ranks.has(breakField)) {
-    ranks.set(breakField, rankValues(periodItems, breakField))
+    ranks.set(breakField, rankValues(bookOrder, breakField))
   }
 
   const ordered = filteredItems
@@ -199,7 +260,7 @@ export function buildBook(
         const secondRank = secondKey ? (table.ranks.get(secondKey) ?? table.ranks.size) : Number.MAX_SAFE_INTEGER
         if (firstRank !== secondRank) return firstRank - secondRank
       }
-      return compareItems(first.item, second.item)
+      return compareBookItems(first.item, second.item)
     })
 
   const rows: BookRow[] = []
